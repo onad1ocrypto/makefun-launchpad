@@ -102,8 +102,13 @@ export interface BoardRow {
   };
   farm_summary: {
     capital_range: string;
+    recommended_capital_usd: number;
     est_gas: string;
+    est_gas_usd: number;
+    slippage_bps: number;
     setup_time: string;
+    setup_minutes: number;
+    weekly_minutes: number;
     cadence: string;
   };
   farm_plan: FarmStepDetail[];
@@ -299,6 +304,7 @@ interface ChainCostProfile {
   bridgeTime: string;
   walletNote: string;
   estTotalGas: string;
+  estGasUsd: number;
 }
 
 function getChainCostProfile(chains: string[]): { primary: string; profile: ChainCostProfile } {
@@ -311,6 +317,7 @@ function getChainCostProfile(chains: string[]): { primary: string; profile: Chai
         bridgeTime: '3-5 min',
         walletNote: 'EVM wallet on Ethereum mainnet (execute off-peak when base fee < 15 gwei)',
         estTotalGas: '$15-$45',
+        estGasUsd: 26,
       },
     };
   }
@@ -322,6 +329,7 @@ function getChainCostProfile(chains: string[]): { primary: string; profile: Chai
         bridgeTime: '15-40 min (2-6 blocks)',
         walletNote: `Bitcoin/EVM-compatible wallet funded on ${primary}`,
         estTotalGas: '$8-$25',
+        estGasUsd: 14,
       },
     };
   }
@@ -333,6 +341,7 @@ function getChainCostProfile(chains: string[]): { primary: string; profile: Chai
         bridgeTime: '1-2 min',
         walletNote: `native ${primary} wallet with $5 gas buffer`,
         estTotalGas: '<$1',
+        estGasUsd: 0.25,
       },
     };
   }
@@ -343,14 +352,16 @@ function getChainCostProfile(chains: string[]): { primary: string; profile: Chai
       bridgeTime: '2-4 min',
       walletNote: `EVM wallet bridged to ${primary} with $5 native gas`,
       estTotalGas: '$1-$4',
+      estGasUsd: 2.2,
     },
   };
 }
 
-function getCapitalSizing(tvlUsd: number): { range: string; minLabel: string; rationale: string } {
+function getCapitalSizing(tvlUsd: number): { range: string; recommendedUsd: number; minLabel: string; rationale: string } {
   if (tvlUsd >= 500_000_000) {
     return {
       range: '$1,000-$3,000',
+      recommendedUsd: 1500,
       minLabel: '$1,000+',
       rationale: 'high-TVL pool requires larger stake to clear minimum points cutoff',
     };
@@ -358,6 +369,7 @@ function getCapitalSizing(tvlUsd: number): { range: string; minLabel: string; ra
   if (tvlUsd >= 100_000_000) {
     return {
       range: '$500-$1,500',
+      recommendedUsd: 1000,
       minLabel: '$500+',
       rationale: 'mid-to-large TVL balances dilution against reasonable sybil threshold',
     };
@@ -365,12 +377,14 @@ function getCapitalSizing(tvlUsd: number): { range: string; minLabel: string; ra
   if (tvlUsd >= 50_000_000) {
     return {
       range: '$300-$1,000',
+      recommendedUsd: 500,
       minLabel: '$300+',
       rationale: 'watchlist-tier TVL with moderate competition per point',
     };
   }
   return {
     range: '$150-$500',
+    recommendedUsd: 250,
     minLabel: '$150+',
     rationale: 'early below-floor TVL offers low dilution per dollar deposited',
   };
@@ -383,6 +397,9 @@ interface CategoryPlaybook {
   activeAction: (name: string, chain: string) => string;
   cadence: string;
   setupTime: string;
+  setupMinutes: number;
+  weeklyMinutes: number;
+  slippageBps: number;
 }
 
 function getCategoryPlaybook(category: string): CategoryPlaybook {
@@ -396,8 +413,11 @@ function getCategoryPlaybook(category: string): CategoryPlaybook {
         activeTitle: 'Rotate and compound across vaults',
         activeAction: (name, chain) =>
           `Split allocation across 2 curated ${name} vaults on ${chain}, claim accrued rewards bi-weekly, and rebalance if cap utilization shifts.`,
-        cadence: 'Bi-weekly (10 min)',
-        setupTime: '15-20 min',
+        cadence: 'Bi-weekly (10m)',
+        setupTime: '15-20m',
+        setupMinutes: 18,
+        weeklyMinutes: 5,
+        slippageBps: 8,
       };
     case 'Lending':
     case 'Uncollateralized Lending':
@@ -409,8 +429,11 @@ function getCategoryPlaybook(category: string): CategoryPlaybook {
         activeTitle: 'Maintain health factor and repay cycle',
         activeAction: (name, chain) =>
           `Check LTV health factor (>1.8) weekly on ${name} (${chain}), execute one partial repay/re-borrow cycle per month to log active borrower history.`,
-        cadence: 'Weekly check (5 min)',
-        setupTime: '15-25 min',
+        cadence: 'Weekly (5m)',
+        setupTime: '15-25m',
+        setupMinutes: 20,
+        weeklyMinutes: 5,
+        slippageBps: 10,
       };
     case 'Dexs':
     case 'Liquidity Manager':
@@ -421,8 +444,11 @@ function getCategoryPlaybook(category: string): CategoryPlaybook {
         activeTitle: 'Generate weekly swap volume and rebalance LP',
         activeAction: (name, chain) =>
           `Run 2-3 swaps weekly on ${name} (${chain}) across distinct days and tighten LP range whenever price exits range to keep fee-earning uptime above 80%.`,
-        cadence: 'Weekly (15 min)',
-        setupTime: '20 min',
+        cadence: 'Weekly (15m)',
+        setupTime: '20m',
+        setupMinutes: 20,
+        weeklyMinutes: 15,
+        slippageBps: 25,
       };
     case 'Derivatives':
     case 'Interest Rate Derivatives':
@@ -433,8 +459,11 @@ function getCategoryPlaybook(category: string): CategoryPlaybook {
         activeTitle: 'Sustain weekly volume and funding capture',
         activeAction: (name, chain) =>
           `Place limit (maker) orders on ${name} (${chain}) across 3+ days per week to minimize taker fees while maintaining steady open interest.`,
-        cadence: '2-3x weekly (20 min)',
-        setupTime: '20-30 min',
+        cadence: '2-3x/wk (20m)',
+        setupTime: '20-30m',
+        setupMinutes: 25,
+        weeklyMinutes: 20,
+        slippageBps: 30,
       };
     case 'RWA':
     case 'CeDeFi':
@@ -446,8 +475,11 @@ function getCategoryPlaybook(category: string): CategoryPlaybook {
         activeTitle: 'Hold through epochs and use in DeFi',
         activeAction: (name, chain) =>
           `Hold ${name}'s receipt token on ${chain} for at least 60-90 days across full yield epochs, and pair it in a supported DeFi pool if eligible for boosted points.`,
-        cadence: 'Monthly review (10 min)',
-        setupTime: '20-35 min',
+        cadence: 'Monthly (10m)',
+        setupTime: '20-35m',
+        setupMinutes: 25,
+        weeklyMinutes: 3,
+        slippageBps: 10,
       };
     case 'Basis Trading':
     case 'Yield':
@@ -461,8 +493,11 @@ function getCategoryPlaybook(category: string): CategoryPlaybook {
         activeTitle: 'Compound epochs and diversify tenor',
         activeAction: (name, chain) =>
           `Maintain uninterrupted stake on ${name} (${chain}) across 4+ consecutive weekly epochs; roll matured tranches rather than withdrawing mid-epoch.`,
-        cadence: 'Bi-weekly (10 min)',
-        setupTime: '15 min',
+        cadence: 'Bi-weekly (10m)',
+        setupTime: '15m',
+        setupMinutes: 15,
+        weeklyMinutes: 5,
+        slippageBps: 12,
       };
     case 'CDP':
     case 'CDP Manager':
@@ -475,8 +510,11 @@ function getCategoryPlaybook(category: string): CategoryPlaybook {
         activeTitle: 'Deploy minted stablecoin into stability pool',
         activeAction: (name, chain) =>
           `Stake minted stablecoins in ${name}'s stability or LP pool on ${chain} and monitor collateral ratio weekly to prevent liquidation fees.`,
-        cadence: 'Weekly check (10 min)',
-        setupTime: '20 min',
+        cadence: 'Weekly (10m)',
+        setupTime: '20m',
+        setupMinutes: 20,
+        weeklyMinutes: 10,
+        slippageBps: 15,
       };
     case 'Restaking':
     case 'Staking Pool':
@@ -489,8 +527,11 @@ function getCategoryPlaybook(category: string): CategoryPlaybook {
         activeTitle: 'Maintain uninterrupted staking lock',
         activeAction: (name, chain) =>
           `Keep ${name} stake active on ${chain} through full unbonding epochs (30-90 days) and claim or restake periodic staking rewards.`,
-        cadence: 'Monthly (10 min)',
-        setupTime: '15-25 min',
+        cadence: 'Monthly (10m)',
+        setupTime: '15-25m',
+        setupMinutes: 20,
+        weeklyMinutes: 3,
+        slippageBps: 5,
       };
     case 'Prediction Market':
       return {
@@ -500,8 +541,11 @@ function getCategoryPlaybook(category: string): CategoryPlaybook {
         activeTitle: 'Maintain weekly settled market diversity',
         activeAction: (name, chain) =>
           `Trade across 3+ distinct categories weekly on ${name} (${chain}), holding selected positions through settlement to build real PnL and volume history.`,
-        cadence: 'Weekly (20 min)',
-        setupTime: '15 min',
+        cadence: 'Weekly (20m)',
+        setupTime: '15m',
+        setupMinutes: 15,
+        weeklyMinutes: 20,
+        slippageBps: 40,
       };
     case 'Chain':
     case 'Payments':
@@ -513,8 +557,11 @@ function getCategoryPlaybook(category: string): CategoryPlaybook {
         activeTitle: 'Sustain multi-week native transactions',
         activeAction: (name, chain) =>
           `Execute 2-4 distinct on-chain interactions per week on ${name} (${chain}) across different apps or channels for 6+ consecutive weeks.`,
-        cadence: 'Weekly (10 min)',
-        setupTime: '15-25 min',
+        cadence: 'Weekly (10m)',
+        setupTime: '15-25m',
+        setupMinutes: 20,
+        weeklyMinutes: 10,
+        slippageBps: 15,
       };
     case 'Insurance':
     case 'Governance Incentives':
@@ -528,8 +575,11 @@ function getCategoryPlaybook(category: string): CategoryPlaybook {
         activeTitle: 'Sustain recurring on-chain usage',
         activeAction: (name, chain) =>
           `Log at least 2 active transactions per month on ${name} (${chain}) and claim or compound incentives to maintain active-user eligibility.`,
-        cadence: 'Bi-weekly (10 min)',
-        setupTime: '15-20 min',
+        cadence: 'Bi-weekly (10m)',
+        setupTime: '15-20m',
+        setupMinutes: 18,
+        weeklyMinutes: 5,
+        slippageBps: 12,
       };
   }
 }
@@ -608,8 +658,13 @@ export function generateFarmPlan(
   return {
     summary: {
       capital_range: sizing.range,
+      recommended_capital_usd: sizing.recommendedUsd,
       est_gas: profile.estTotalGas,
+      est_gas_usd: profile.estGasUsd,
+      slippage_bps: playbook.slippageBps,
       setup_time: playbook.setupTime,
+      setup_minutes: playbook.setupMinutes,
+      weekly_minutes: playbook.weeklyMinutes,
       cadence: playbook.cadence,
     },
     plan,
