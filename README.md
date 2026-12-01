@@ -4,7 +4,7 @@
 [![rank](https://make.fun/badge/token-radar-01/onad1ocrypto/makefun-launchpad/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 [![reward](https://make.fun/badge/token-radar-01/onad1ocrypto/makefun-launchpad/reward.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 
-Empirical peer-calibrated token launch radar for DeFi protocols with no recorded token on DefiLlama. Calibrates sector mcap/TVL multiples via log-space Empirical Bayes shrinkage from live-token comparables, applies 7-day momentum, pre-token maturity, and multi-chain breadth factors, and pairs every ranked protocol with a concrete 5-step farming playbook detailing capital, gas cost, and time commitment.
+Single-source (`dashboard/model.js`) token launch radar for DeFi protocols recording no token on DefiLlama. Accounts for all 758 snapshot protocols across four lanes, validates every valuation and peer survival-odds term on two held-out tests (10-fold CV + temporal older-to-newer split with noise control), routes each protocol via its cheapest supported chain, and pairs every row with a 5-step costed farm plan and net-per-hour verdict.
 
 ## Run it
 

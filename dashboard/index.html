@@ -1,93 +1,67 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token Launch Radar — Power-Law Valuation &amp; Farm Playbooks</title>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Token Launch Radar v5 — Dual Held-Out Valuation &amp; Costed Verdicts</title>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<div class="app-shell">
-<header class="masthead">
-<div class="brand-group">
-<div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="30" height="30" fill="none"><circle cx="16" cy="16" r="14" stroke="#0F6B56" stroke-width="1.5" opacity=".32"/><circle cx="16" cy="16" r="9.5" stroke="#0F6B56" stroke-width="1.5" opacity=".6"/><circle cx="16" cy="16" r="4.5" stroke="#0F6B56" stroke-width="1.5"/><line x1="16" y1="16" x2="26.5" y2="9.5" stroke="#B85A17" stroke-width="2" stroke-linecap="round"/><circle cx="24" cy="11" r="2.5" fill="#B85A17"/><circle cx="16" cy="16" r="2" fill="#0F6B56"/></svg></div>
-<div><div class="brand-kicker">PRE-TOKEN INTELLIGENCE TERMINAL</div><h1 class="brand-title">Token Launch Radar</h1></div>
+<div class="shell">
+<header class="mast">
+<div class="brand">
+<div class="mark"><svg viewBox="0 0 32 32" width="28" height="28" fill="none"><circle cx="16" cy="16" r="14" stroke="#0F6B56" stroke-width="1.5" opacity=".32"/><circle cx="16" cy="16" r="9.5" stroke="#0F6B56" stroke-width="1.5" opacity=".6"/><circle cx="16" cy="16" r="4.5" stroke="#0F6B56" stroke-width="1.5"/><line x1="16" y1="16" x2="26.5" y2="9.5" stroke="#B85A17" stroke-width="2" stroke-linecap="round"/><circle cx="24" cy="11" r="2.5" fill="#B85A17"/><circle cx="16" cy="16" r="2" fill="#0F6B56"/></svg></div>
+<div><div class="kicker">PRE-TOKEN TERMINAL &middot; SINGLE-SOURCE MODEL.JS</div><h1 class="title">Token Launch Radar</h1></div>
 </div>
-<nav class="view-tabs" role="tablist" aria-label="Dashboard views">
-<button class="tab-btn active" data-view="radar" role="tab" aria-selected="true">Pre-Token Board <span class="tab-count" id="tab-count-radar">0</span></button>
-<button class="tab-btn" data-view="live" role="tab" aria-selected="false">Live Comps &amp; Backtest <span class="tab-count" id="tab-count-live">0</span></button>
-<button class="tab-btn" data-view="sandbox" role="tab" aria-selected="false">Model Sandbox</button>
+<nav class="tabs" role="tablist">
+<button class="tb on" data-v="radar">Pre-Token Board <span class="tc" id="tc-radar">0</span></button>
+<button class="tb" data-v="live">Validation &amp; Comps <span class="tc" id="tc-live">0</span></button>
+<button class="tb" data-v="sandbox">Model Sandbox</button>
 </nav>
-<div class="provenance-pill"><span class="dot-live"></span><span id="meta-snapshot">Sealed DefiLlama Snapshot</span></div>
+<div class="prov"><span class="dot"></span><span id="meta-snap">Sealed Snapshot</span></div>
 </header>
-
-<section class="kpi-strip" id="kpi-strip"></section>
-
-<section class="sandbox-panel hidden" id="sandbox-panel">
-<div class="sandbox-head">
-<div><div class="band-label">MODEL SANDBOX &amp; LEAVE-ONE-OUT BACKTEST PROOF</div><p class="sandbox-sub" id="backtest-summary"></p></div>
-<button class="btn-ghost" id="btn-reset-model" type="button">Reset Sealed Model</button>
-</div>
-<div class="sandbox-grid">
-<label class="slider-card"><div class="slider-top"><span>Bayes Prior (k)</span><strong id="val-prior-weight">5</strong></div><input type="range" id="sl-prior-weight" min="1" max="12" step="1" value="5"><span class="slider-hint">Shrinkage toward power-law curve</span></label>
-<label class="slider-card"><div class="slider-top"><span>7d Momentum</span><strong id="val-growth-weight">0.35</strong></div><input type="range" id="sl-growth-weight" min="0" max="0.8" step="0.05" value="0.35"><span class="slider-hint">Tanh sensitivity to 7d TVL delta</span></label>
-<label class="slider-card"><div class="slider-top"><span>Maturity Span</span><strong id="val-maturity-span">0.45</strong></div><input type="range" id="sl-maturity-span" min="0" max="0.9" step="0.05" value="0.45"><span class="slider-hint">Log-age premium up to 3y live</span></label>
-<label class="slider-card"><div class="slider-top"><span>Chain Bonus</span><strong id="val-chain-bonus">4%</strong></div><input type="range" id="sl-chain-bonus" min="0" max="0.1" step="0.01" value="0.04"><span class="slider-hint">Bonus per extra chain (cap 5)</span></label>
-<label class="slider-card"><div class="slider-top"><span>TGE Airdrop %</span><strong id="val-airdrop-share">7.5%</strong></div><input type="range" id="sl-airdrop-share" min="0.02" max="0.15" step="0.005" value="0.075"><span class="slider-hint">Community pool for Yield &amp; ROI</span></label>
+<section class="int-bar" id="int-bar"></section>
+<section class="kpis" id="kpis"></section>
+<section class="sbx card hidden" id="sbx">
+<div class="sbx-h"><div><div class="lbl">LIVE MODEL SANDBOX &mdash; SHARED MODEL.JS</div><p class="sub" id="sbx-sub"></p></div><button class="btn-g" id="btn-rst" type="button">Reset Defaults</button></div>
+<div class="sbx-g">
+<label class="slc"><div class="slt"><span>Value EB Prior (k)</span><strong id="v-vk">5</strong></div><input type="range" id="s-vk" min="1" max="12" step="1" value="5"><span class="slh">Sector shrinkage</span></label>
+<label class="slc"><div class="slt"><span>Survival Horizon</span><strong id="v-hy">5.0y</strong></div><input type="range" id="s-hy" min="3" max="7" step="0.5" value="5"><span class="slh">Peer CDF target F(H)</span></label>
+<label class="slc"><div class="slt"><span>TGE Airdrop Pool</span><strong id="v-ap">7.5%</strong></div><input type="range" id="s-ap" min="0.02" max="0.15" step="0.005" value="0.075"><span class="slh">Community share</span></label>
+<label class="slc"><div class="slt"><span>Ref. Capital</span><strong id="v-rc">$5,000</strong></div><input type="range" id="s-rc" min="1000" max="25000" step="500" value="5000"><span class="slh">Verdict capital</span></label>
 </div>
 </section>
-
-<main id="view-radar">
-<section class="visual-band">
-<div class="visual-left">
-<div class="band-label">BACKTESTED POWER-LAW + EMPIRICAL BAYES EQUATION &amp; TOP SECTORS</div>
-<div class="formula-eq" id="formula-eq"></div>
-<div class="sector-chart" id="sector-chart"></div>
-</div>
-<div class="visual-right">
-<div class="visual-right-head"><span class="band-label">OPPORTUNITY MATRIX: LOG TVL VS. EST. AIRDROP YIELD / $1K</span><span class="legend-inline"><i class="dot-leg amber"></i>Watchlist &ge;$50M<i class="dot-leg teal"></i>Early &lt;$50M</span></div>
-<div id="opportunity-plot" class="svg-plot-box"></div>
-</div>
+<main id="v-radar">
+<section class="vband">
+<div class="card p10"><div class="lbl">DUAL HELD-OUT VALUE &amp; SURVIVAL ODDS (10-FOLD CV + TEMPORAL OLD&rarr;NEW)</div><div class="eq" id="eq"></div><div class="gates" id="gates"></div></div>
+<div class="card p10"><div class="vh"><span class="lbl">OPPORTUNITY MATRIX: LOG TVL VS. NET EV / HOUR</span><span class="leg"><i class="dl tl"></i>Strong<i class="dl am"></i>Selective<i class="dl mt"></i>Skip</span></div><div id="opp-plot" class="svgbox"></div></div>
 </section>
-
-<section class="basket-bar hidden" id="basket-bar"></section>
-
-<section class="toolbar">
-<div class="toolbar-row">
-<div class="search-box"><svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="9" r="6"/><line x1="13.5" y1="13.5" x2="18" y2="18" stroke-linecap="round"/></svg><input type="search" id="filter-search" placeholder="Search protocol, slug, sector, or chain..." autocomplete="off"></div>
-<div class="segmented" id="tier-segmented"><button type="button" class="seg-btn active" data-tier="all">All</button><button type="button" class="seg-btn" data-tier="watchlist">Watchlist &ge;$50M</button><button type="button" class="seg-btn" data-tier="early">Early &lt;$50M</button></div>
-<select id="filter-category" class="ctrl-select"><option value="all">All Sectors</option></select>
-<select id="filter-chain" class="ctrl-select"><option value="all">All Chains</option></select>
-<select id="filter-momentum" class="ctrl-select"><option value="all">Any 7d Δ</option><option value="pos">Positive 7d (&gt;0%)</option><option value="surge">Fast Growth (&gt;+5%)</option><option value="neg">Pullback (&lt;0%)</option></select>
-<select id="sort-by" class="ctrl-select"><option value="implied_value_usd:desc">Sort: Implied FDV</option><option value="tvl_usd:desc">Sort: TVL</option><option value="change_7d:desc">Sort: 7d Growth</option><option value="est_yield_per_1k_usd:desc">Sort: Est. Yield / $1K</option><option value="age_days:desc">Sort: Pre-Token Age</option><option value="effective_multiple:desc">Sort: Eff. Multiple</option></select>
+<section class="bsk hidden" id="bsk"></section>
+<section class="tbar card">
+<div class="trow">
+<div class="sbox"><input type="search" id="f-q" placeholder="Search protocol, sector, chain..." autocomplete="off"></div>
+<div class="tabs" id="f-tier"><button type="button" class="tb on" data-t="all">All (178)</button><button type="button" class="tb" data-t="watchlist">Watchlist &ge;$50M</button><button type="button" class="tb" data-t="early">Early &lt;$50M</button></div>
+<select id="f-verdict" class="sel"><option value="all">All Verdicts</option><option value="STRONG FARM">Strong Farm</option><option value="SELECTIVE">Selective</option><option value="SKIP">Skip (Fees &gt; EV)</option></select>
+<select id="f-category" class="sel"><option value="all">All Sectors</option></select>
+<select id="f-momentum" class="sel"><option value="all">Any 7d &Delta;</option><option value="pos">Positive (&gt;0%)</option><option value="surge">Fast (&gt;+5%)</option><option value="neg">Pullback (&lt;0%)</option></select>
+<select id="f-sort" class="sel"><option value="implied_value_usd:desc">Sort: Implied Value</option><option value="net_per_hour:desc">Sort: Net $/hr</option><option value="net_ev_usd:desc">Sort: Net EV</option><option value="launch_odds:desc">Sort: Odds</option><option value="tvl_usd:desc">Sort: TVL</option><option value="change_7d:desc">Sort: 7d &Delta;</option><option value="age_years:asc">Sort: Youngest</option></select>
 </div>
-<div class="active-bar"><div class="active-summary" id="active-summary"></div><div class="active-chips" id="active-chips"></div><div class="active-actions"><button type="button" class="btn-autopick" id="btn-autopick">+ Auto-Pick Top 3</button><button type="button" class="btn-clear hidden" id="btn-clear-filters">Clear filters</button></div></div>
+<div class="abar"><div class="asum" id="asum"></div><div class="achips" id="achips"></div><div class="aact"><button type="button" class="btn-p" id="btn-auto">+ Auto-Pick Top 3</button><button type="button" class="btn-c hidden" id="btn-clr">Clear</button></div></div>
 </section>
-
-<section class="table-card"><div class="table-scroll"><table class="radar-table" id="radar-table">
-<thead><tr><th class="col-pick" title="Add to Farm Basket">Plan</th><th class="col-rank" data-sort="rank">#</th><th data-sort="name">Protocol &amp; Chains</th><th data-sort="category">Sector &amp; Signal</th><th class="col-num" data-sort="tvl_usd">TVL</th><th class="col-num" data-sort="change_7d">7d Δ</th><th class="col-num" data-sort="age_days">Age</th><th class="col-num" data-sort="effective_multiple">Eff. Mult</th><th data-sort="implied_value_usd">Implied Launch FDV</th><th class="col-num" data-sort="est_yield_per_1k_usd">Est./$1K</th><th>Farm Plan</th></tr></thead>
-<tbody id="radar-tbody"></tbody>
+<section class="tcard card"><div class="tsc"><table class="tbl" id="rtbl">
+<thead><tr><th class="cp">Plan</th><th class="cr" data-s="rank">#</th><th data-s="name">Protocol &amp; Cheapest Route</th><th data-s="category">Lane &amp; Sector</th><th class="cn" data-s="tvl_usd">TVL</th><th class="cn" data-s="change_7d">7d &Delta;</th><th class="cn" data-s="age_years">Age</th><th class="cn" data-s="launch_odds">Odds</th><th data-s="implied_value_usd">Cond. &rarr; Implied Value</th><th data-s="net_per_hour">Costed Verdict</th></tr></thead>
+<tbody id="rtbody"></tbody>
 </table></div></section>
 </main>
-
-<main id="view-live" class="hidden">
-<section class="cal-grid">
-<div class="cal-card"><div class="visual-right-head"><span class="band-label">HUBER ROBUST POWER-LAW FIT ON 128 LIVE COMPS (LOG TVL VS. LOG MCAP)</span><span class="legend-inline"><i class="dot-leg teal"></i>Huber Power-Law<i class="dot-leg amber"></i>Flat 0.25x</span></div><div id="comps-scatter-plot" class="svg-plot-box"></div></div>
-<div class="cal-card"><div class="visual-right-head"><span class="band-label">EMPIRICAL BAYES SECTOR RESIDUALS (RAW &rarr; SHRUNK VS. 1.0x CURVE)</span><span class="legend-inline"><i class="dot-leg hollow"></i>Raw<i class="dot-leg teal"></i>Shrunk</span></div><div id="shrinkage-plot" class="svg-plot-box"></div></div>
-</section>
-<section class="live-toolbar"><div class="active-summary" id="live-sub"></div><div class="search-box" style="max-width:300px"><input type="search" id="live-search" placeholder="Filter live comps by name, symbol, sector..." autocomplete="off"></div></section>
-<section class="table-card"><div class="table-scroll"><table class="radar-table" id="live-table">
-<thead><tr><th class="col-rank">#</th><th>Protocol &amp; Ticker</th><th>Sector</th><th class="col-num">TVL</th><th class="col-num">Actual MCap</th><th class="col-num">Model Pred</th><th class="col-num">MCap/TVL</th><th>Backtest Fit</th><th>Chains</th></tr></thead>
-<tbody id="live-tbody"></tbody>
-</table></div></section>
+<main id="v-live" class="hidden">
+<section class="g2"><div class="card p10"><div class="lbl">1. CONDITIONAL VALUE ABLATION (128 COMPS &mdash; DUAL HELD-OUT GATE)</div><div id="val-ab"></div></div><div class="card p10"><div class="lbl">2. PEER LAUNCH ODDS ABLATION (422 PEERS &mdash; DUAL HELD-OUT GATE)</div><div id="odds-ab"></div></div></section>
+<section class="g2"><div class="card p10"><div class="vh"><span class="lbl">POWER-LAW FIT ON 128 LIVE COMPS (LOG TVL VS. LOG MCAP)</span><span class="leg"><i class="dl tl"></i>Power-Law<i class="dl am"></i>Flat 0.25x</span></div><div id="comps-plot" class="svgbox"></div></div><div class="card p10"><div class="vh"><span class="lbl">EMPIRICAL PEER TOKEN PREVALENCE BY AGE (422 PEERS)</span><span class="leg"><i class="dl tl"></i>Traded Share F(t)</span></div><div id="age-plot" class="svgbox"></div></div></section>
+<section class="ltbar"><div class="asum" id="lsub"></div><div class="sbox" style="max-width:260px"><input type="search" id="f-lq" placeholder="Filter live comps..." autocomplete="off"></div></section>
+<section class="tcard card"><div class="tsc"><table class="tbl"><thead><tr><th class="cr">#</th><th>Protocol &amp; Ticker</th><th>Sector</th><th class="cn">TVL</th><th class="cn">Actual MCap</th><th class="cn">Model Pred</th><th class="cn">MCap/TVL</th><th>Fit</th><th>Chains</th></tr></thead><tbody id="ltbody"></tbody></table></div></section>
 </main>
-
-<footer class="foot"><span id="foot-source">Sealed snapshot data.</span><span>Implied values are snapshot-derived model estimates — not financial advice or a launch prediction.</span></footer>
+<footer class="foot"><span id="fsrc">Sealed snapshot.</span><span>Pre-token means no token recorded on DefiLlama; implied values &amp; peer odds are model estimates, not launch predictions.</span></footer>
 </div>
-
-<div class="drawer-backdrop hidden" id="drawer-backdrop"></div>
-<aside class="detail-drawer hidden" id="detail-drawer" role="dialog" aria-modal="true"><div class="drawer-inner" id="drawer-content"></div></aside>
-<script src="../data.js"></script>
-<script src="radar.js"></script>
+<div class="dbk hidden" id="dbk"></div>
+<aside class="drw hidden" id="drw" role="dialog" aria-modal="true"><div class="drwi" id="drwc"></div></aside>
+<script src="../data.js"></script><script src="model.js"></script><script src="radar.js"></script>
 </body>
 </html>

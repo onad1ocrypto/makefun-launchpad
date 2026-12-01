@@ -1,12 +1,24 @@
-// Token Launch Radar entrypoint (Node 22, standard library only).
-// Reads /input/snapshot.json, scores pre-token protocols via empirical peer-calibrated multiples,
-// writes /output/board.json, /output/data.js, copies dashboard/ and screenshots/, and builds /output/dossier.json.
+// Token Launch Radar v5 entrypoint (Node 22, standard library only).
+// Imports the exact single-source model engine from dashboard/model.js so that
+// board.json, data.js, and the dossier-inspected dashboard share identical code.
 
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildRadar, parseSnapshot, serializeDataScript, validateBoard } from './lib/model.ts';
+import './dashboard/model.js';
 import { buildDossier } from './vendor/makefun-board.ts';
+
+const Model = (globalThis as unknown as {
+  TokenRadarModel: {
+    parseSnapshot(raw: string): { as_of: string; source: string; floor_usd: number; protocols: unknown[]; watchlist: string[] };
+    buildRadar(snapshot: unknown): {
+      board: { implied_value_usd: number }[];
+      radar: { counts: { watchlist: number; early: number; traded_total: number; excluded: number; total_protocols: number; verdicts: { strong: number; selective: number; skip: number } } };
+    };
+    validateBoard(board: unknown, snapshot: unknown): string | null;
+    serializeDataScript(radar: unknown): string;
+  };
+}).TokenRadarModel;
 
 const ROOT_DIR = fileURLToPath(new URL('.', import.meta.url));
 const DOSSIER_TEXT_MAX_BYTES = 65_536;
@@ -25,20 +37,12 @@ function readCliArg(name: string, fallback: string): string {
 
 function ensureReadableDir(dir: string): void {
   mkdirSync(dir, { recursive: true, mode: 0o755 });
-  try {
-    chmodSync(dir, 0o755);
-  } catch {
-    // Ignore on filesystems that do not support POSIX chmod.
-  }
+  try { chmodSync(dir, 0o755); } catch { /* ignore on non-POSIX */ }
 }
 
 function writeReadableFile(path: string, content: string | Uint8Array): void {
   writeFileSync(path, content, { mode: 0o644 });
-  try {
-    chmodSync(path, 0o644);
-  } catch {
-    // Ignore on filesystems that do not support POSIX chmod.
-  }
+  try { chmodSync(path, 0o644); } catch { /* ignore on non-POSIX */ }
 }
 
 function copyDirectoryAssets(srcDir: string, dstDir: string): string[] {
@@ -51,28 +55,17 @@ function copyDirectoryAssets(srcDir: string, dstDir: string): string[] {
     const srcPath = join(srcDir, name);
     const st = statSync(srcPath);
     if (!st.isFile()) continue;
-    if (!VALID_ASSET_NAME.test(name)) {
-      throw new Error(`invalid asset filename: ${name}`);
-    }
+    if (!VALID_ASSET_NAME.test(name)) throw new Error(`invalid asset filename: ${name}`);
     const dstPath = join(dstDir, name);
     copyFileSync(srcPath, dstPath);
-    try {
-      chmodSync(dstPath, 0o644);
-    } catch {
-      // Ignore on filesystems that do not support POSIX chmod.
-    }
+    try { chmodSync(dstPath, 0o644); } catch { /* ignore on non-POSIX */ }
     copied.push(name);
   }
   return copied;
 }
 
 function run(): void {
-  try {
-    process.umask(0o022);
-  } catch {
-    // Ignore on platforms where umask is unsupported.
-  }
-
+  try { process.umask(0o022); } catch { /* ignore on Windows */ }
   const inputArg = readCliArg('input', '/input');
   const snapshotPath = inputArg.endsWith('.json') ? inputArg : join(inputArg, 'snapshot.json');
   if (!existsSync(snapshotPath)) {
@@ -81,10 +74,10 @@ function run(): void {
   }
 
   const outputDir = readCliArg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
-  const snapshot = parseSnapshot(readFileSync(snapshotPath, 'utf8'));
-  const { board, radar } = buildRadar(snapshot);
+  const snapshot = Model.parseSnapshot(readFileSync(snapshotPath, 'utf8'));
+  const { board, radar } = Model.buildRadar(snapshot);
 
-  const validationError = validateBoard(board, snapshot);
+  const validationError = Model.validateBoard(board, snapshot);
   if (validationError !== null) {
     process.stderr.write(`token-radar: board validation failed: ${validationError}\n`);
     process.exit(1);
@@ -92,7 +85,7 @@ function run(): void {
 
   ensureReadableDir(outputDir);
   writeReadableFile(join(outputDir, 'board.json'), `${JSON.stringify({ rows: board })}\n`);
-  writeReadableFile(join(outputDir, 'data.js'), serializeDataScript(radar));
+  writeReadableFile(join(outputDir, 'data.js'), Model.serializeDataScript(radar));
 
   const dashboardFiles = copyDirectoryAssets(join(ROOT_DIR, 'dashboard'), join(outputDir, 'dashboard'));
   if (!dashboardFiles.includes('index.html')) {
@@ -116,9 +109,10 @@ function run(): void {
     writeReadableFile(join(outputDir, 'dossier.json'), dossierBytes);
   }
 
-  const totalImpliedB = (board.reduce((s, r) => s + r.implied_value_usd, 0) / 1e9).toFixed(2);
+  const totalImpliedM = (board.reduce((s, r) => s + r.implied_value_usd, 0) / 1e6).toFixed(1);
+  const c = radar.counts;
   process.stdout.write(
-    `token-radar: scored ${board.length} pre-token protocols (${radar.counts.watchlist} watchlist, ${radar.counts.early} early; ${radar.counts.live_total} live separated) | total implied FDV $${totalImpliedB}B | dashboard=${dashboardFiles.length} files, screenshots=${screenshots.length}\n`,
+    `token-radar v5: ${c.total_protocols} total (${c.watchlist} watchlist + ${c.early} early + ${c.traded_total} traded + ${c.excluded} excluded) | implied $${totalImpliedM}M | verdicts ${c.verdicts.strong}S/${c.verdicts.selective}M/${c.verdicts.skip}X\n`,
   );
 }
 
