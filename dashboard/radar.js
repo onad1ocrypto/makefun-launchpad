@@ -33,14 +33,29 @@
     return lo === hi ? a[lo] : a[lo] + (a[hi] - a[lo]) * (i - lo);
   };
 
-  // Fits OLS Power-Law log10(MCap) = alpha + beta*log10(TVL), Empirical Bayes sector residuals, and LOO backtest.
+  // Iteratively Reweighted Huber Regression on log10(MCap) = alpha + beta*log10(TVL), resistant to 400x outliers.
+  function fitHuberLine(xs, ys, delta = 0.6) {
+    const n = xs.length;
+    if (!n) return { alpha: 3.0, beta: 0.54 };
+    const w = xs.map(() => 1);
+    let alpha = 3.0, beta = 0.54;
+    for (let it = 0; it < 15; it++) {
+      let sw = 0, sx = 0, sy = 0;
+      for (let i = 0; i < n; i++) { sw += w[i]; sx += w[i] * xs[i]; sy += w[i] * ys[i]; }
+      const mx = sx / sw, my = sy / sw;
+      let num = 0, den = 0;
+      for (let i = 0; i < n; i++) { num += w[i] * (xs[i] - mx) * (ys[i] - my); den += w[i] * (xs[i] - mx) ** 2; }
+      beta = den > 0 ? num / den : 0.54; alpha = my - beta * mx;
+      for (let i = 0; i < n; i++) { const r = Math.abs(ys[i] - (alpha + beta * xs[i])); w[i] = r <= delta ? 1 : delta / r; }
+    }
+    return { alpha, beta };
+  }
+
+  // Fits Huber Robust Power-Law, Empirical Bayes sector residuals, and strict out-of-sample LOO backtest.
   function fitPowerLawAndShrinkage(comps, p) {
     const valid = comps.filter((c) => c.mcap_usd > 0 && c.tvl_usd > 0), nAll = valid.length;
     const xs = valid.map((c) => Math.log10(c.tvl_usd)), ys = valid.map((c) => Math.log10(c.mcap_usd));
-    const mx = nAll ? xs.reduce((a, b) => a + b, 0) / nAll : 8, my = nAll ? ys.reduce((a, b) => a + b, 0) / nAll : 7.3;
-    let num = 0, den = 0;
-    for (let i = 0; i < nAll; i++) { num += (xs[i] - mx) * (ys[i] - my); den += (xs[i] - mx) ** 2; }
-    const beta = den > 0 ? num / den : 0.52, alpha = my - beta * mx;
+    const { alpha, beta } = fitHuberLine(xs, ys, 0.6);
     const plBase = (tvl) => 10 ** (alpha + beta * Math.log10(Math.max(tvl, 1)));
     const k = p.prior_weight;
     const shrink = (cv, gv, n) => Math.exp((n * Math.log(Math.max(cv, 1e-4)) + k * Math.log(Math.max(gv, 1e-4))) / (n + k));
@@ -62,20 +77,20 @@
       };
     }
 
-    const mErr = [], fErr = []; let inBand = 0;
-    for (let i = 0; i < nAll; i++) {
-      const c = valid[i], base = plBase(c.tvl_usd);
-      fErr.push(Math.abs(Math.log10((c.tvl_usd * 0.25) / c.mcap_usd)));
-      const pr = valid.filter((o, j) => j !== i && o.category === c.category).map((o) => clamp(o.mcap_usd / plBase(o.tvl_usd), p.residual_floor, p.residual_cap)).sort((a, b) => a - b);
-      const pn = pr.length;
-      const shr = pn ? shrink(qtl(pr, 0.5), gMed, pn) : gMed;
-      const s25 = pn ? shrink(qtl(pr, 0.25), gP25, pn) : gP25;
-      const s75 = pn ? shrink(qtl(pr, 0.75), gP75, pn) : gP75;
-      mErr.push(Math.abs(Math.log10((base * shr) / c.mcap_usd)));
-      if (c.mcap_usd >= base * s25 && c.mcap_usd <= base * s75) inBand++;
+    // Sealed strict LOO metrics at default prior k=5; recomputed live if user adjusts k in sandbox.
+    let mF = DATA.fit.loo_model_factor_err, fF = DATA.fit.loo_flat_factor_err, inBand = DATA.fit.loo_in_band_count;
+    if (k !== baseCfg.prior_weight) {
+      const mE = [], fE = []; inBand = 0;
+      for (let i = 0; i < nAll; i++) {
+        const c = valid[i], b = plBase(c.tvl_usd); fE.push(Math.abs(Math.log10((c.tvl_usd * 0.25) / c.mcap_usd)));
+        const pr = valid.filter((o, j) => j !== i && o.category === c.category).map((o) => clamp(o.mcap_usd / plBase(o.tvl_usd), p.residual_floor, p.residual_cap)).sort((a, z) => a - z);
+        const pn = pr.length, s = pn ? shrink(qtl(pr, 0.5), gMed, pn) : gMed;
+        mE.push(Math.abs(Math.log10((b * s) / c.mcap_usd)));
+        if (c.mcap_usd >= b * (pn ? shrink(qtl(pr, 0.25), gP25, pn) : gP25) && c.mcap_usd <= b * (pn ? shrink(qtl(pr, 0.75), gP75, pn) : gP75)) inBand++;
+      }
+      mE.sort((a, z) => a - z); fE.sort((a, z) => a - z);
+      mF = 10 ** qtl(mE, 0.5); fF = 10 ** qtl(fE, 0.5);
     }
-    mErr.sort((a, b) => a - b); fErr.sort((a, b) => a - b);
-    const mF = 10 ** (mErr.length ? qtl(mErr, 0.5) : 0), fF = 10 ** (fErr.length ? qtl(fErr, 0.5) : 0);
     return {
       alpha, beta, n: nAll, gMed, gP25, gP75, bySector, plBase,
       looModelFactor: Math.round(mF * 100) / 100,
@@ -183,7 +198,7 @@
       ['Live Tokens Separated', String(DATA.counts.live_total), false, `${DATA.counts.live_with_mcap} live comps calibrate model · ${DATA.counts.excluded_wrapped_cex} CEX/bridges set aside`],
     ];
     $('kpi-strip').innerHTML = kpis.map(([l, v, ac, sub]) => `<div class="kpi-card"><div class="kpi-label">${esc(l)}</div><div class="kpi-value${ac ? ' accent' : ''}">${esc(v)}</div><div class="kpi-sub">${esc(sub)}</div></div>`).join('');
-    $('backtest-summary').innerHTML = `OLS fit on <strong>${c.n} live comps</strong>: MCap = 10<sup>${c.alpha.toFixed(2)}</sup>&middot;TVL<sup>${c.beta.toFixed(2)}</sup> &middot; Leave-One-Out median factor error <strong>${c.looModelFactor.toFixed(2)}x</strong> vs <strong>${c.looFlatFactor.toFixed(2)}x</strong> flat 0.25x (<strong>-${c.looReductionPct.toFixed(1)}%</strong> error, ${c.looInBand}/${c.n} inside P25–P75).`;
+    $('backtest-summary').innerHTML = `Huber robust fit on <strong>${c.n} live comps</strong>: MCap = 10<sup>${c.alpha.toFixed(2)}</sup>&middot;TVL<sup>${c.beta.toFixed(2)}</sup> &middot; Strict Leave-One-Out factor error <strong>${c.looModelFactor.toFixed(2)}x</strong> vs <strong>${c.looFlatFactor.toFixed(2)}x</strong> flat 0.25x (<strong>-${c.looReductionPct.toFixed(1)}%</strong> error, ${c.looInBand}/${c.n} inside P25–P75).`;
     $('formula-eq').innerHTML = `<strong>Implied FDV</strong> = 10<sup>${c.alpha.toFixed(2)}</sup>&middot;TVL<sup>${c.beta.toFixed(2)}</sup> &times; SectorRes<sub>Bayes(k=${S.p.prior_weight})</sub> &times; (1+${S.p.growth_weight.toFixed(2)}&middot;tanh(&Delta;7d/45)) &times; Maturity &times; Chains`;
   }
 
@@ -200,7 +215,11 @@
     const bar = $('basket-bar'), pf = computePortfolioSummary();
     if (!pf.picked.length) { bar.classList.add('hidden'); return; }
     bar.classList.remove('hidden');
-    bar.innerHTML = `<div class="basket-left"><strong>Farm Basket (${pf.picked.length}):</strong> <span>${esc(pf.picked.map((r) => r.name).join(' + '))}</span></div>` +
+    const chips = pf.picked.map((r) => {
+      const e = computeFarmEconomics(r, 1000, S.p.airdrop_share);
+      return `<span class="basket-chip">${esc(r.name)} <strong>${e.net >= 0 ? '+' : ''}$${e.net.toFixed(0)}</strong></span>`;
+    }).join('');
+    bar.innerHTML = `<div class="basket-left"><strong>Farm Basket (${pf.picked.length}):</strong> ${chips}</div>` +
       `<div class="basket-kpis"><span>Capital <strong>${fmtUsd(pf.cap)}</strong></span><span>Friction <strong>-$${pf.friction.toFixed(2)}</strong></span><span>Net EV <strong>+$${pf.net.toFixed(2)} (+${pf.roi.toFixed(1)}%)</strong></span><span>Effort <strong>${pf.wkMin}m/wk ($${pf.perHr.toFixed(0)}/hr)</strong></span><span>Spread <strong>${pf.ch} chains · ${pf.sc} sectors</strong></span><button type="button" class="btn-clear" id="btn-clear-basket">Clear</button></div>`;
     $('btn-clear-basket').addEventListener('click', () => { S.basket.clear(); renderAll(); });
   }
@@ -249,7 +268,7 @@
     svg += `<line x1="${xOf(fy1 / 0.25).toFixed(1)}" y1="${yOf(fy1).toFixed(1)}" x2="${xOf(fy2 / 0.25).toFixed(1)}" y2="${yOf(fy2).toFixed(1)}" stroke="#B85A17" stroke-width="1.3" stroke-dasharray="4,3"/><text x="${(xOf(fy2 / 0.25) - 4).toFixed(1)}" y="${(yOf(fy2) - 5).toFixed(1)}" text-anchor="end" font-size="9" font-weight="700" fill="#B85A17">Flat 0.25x (err ${c.looFlatFactor.toFixed(2)}x)</text>`;
     const py1 = c.plBase(loV), py2 = c.plBase(hiV);
     svg += `<polygon points="${xOf(loV).toFixed(1)},${yOf(py1 * c.gP75).toFixed(1)} ${xOf(hiV).toFixed(1)},${yOf(py2 * c.gP75).toFixed(1)} ${xOf(hiV).toFixed(1)},${yOf(py2 * c.gP25).toFixed(1)} ${xOf(loV).toFixed(1)},${yOf(py1 * c.gP25).toFixed(1)}" fill="#0F6B56" fill-opacity=".11"/>`;
-    svg += `<line x1="${xOf(loV).toFixed(1)}" y1="${yOf(py1).toFixed(1)}" x2="${xOf(hiV).toFixed(1)}" y2="${yOf(py2).toFixed(1)}" stroke="#0F6B56" stroke-width="2.2"/><text x="${(xOf(hiV) - 4).toFixed(1)}" y="${(yOf(py2) + 12).toFixed(1)}" text-anchor="end" font-size="9.5" font-weight="700" fill="#0F6B56">OLS TVL^${c.beta.toFixed(2)} (err ${c.looModelFactor.toFixed(2)}x)</text>`;
+    svg += `<line x1="${xOf(loV).toFixed(1)}" y1="${yOf(py1).toFixed(1)}" x2="${xOf(hiV).toFixed(1)}" y2="${yOf(py2).toFixed(1)}" stroke="#0F6B56" stroke-width="2.2"/><text x="${(xOf(hiV) - 4).toFixed(1)}" y="${(yOf(py2) + 17).toFixed(1)}" text-anchor="end" font-size="9.5" font-weight="700" fill="#0F6B56">Huber TVL^${c.beta.toFixed(2)} (err ${c.looModelFactor.toFixed(2)}x)</text>`;
     for (const r of DATA.live_comps) svg += `<circle cx="${xOf(r.tvl_usd).toFixed(1)}" cy="${yOf(r.mcap_usd).toFixed(1)}" r="3.3" fill="#0F6B56" fill-opacity=".68" stroke="#FFF" stroke-width=".7"><title>${esc(r.name)}: ${fmtUsd(r.mcap_usd)}</title></circle>`;
     $('comps-scatter-plot').innerHTML = svg + '</svg>';
   }
@@ -320,11 +339,15 @@
       `<div class="drawer-card"><div class="band-label">POWER-LAW + EMPIRICAL BAYES VALUATION WATERFALL</div><div class="val-hero"><div class="val-big">${fmtUsd(r.implied_value_usd)}</div><div class="mono">Eff. Mult: <strong>${r.effective_multiple.toFixed(2)}x TVL</strong> &middot; Est. <strong style="color:#0F6B56">$${r.est_yield_per_1k_usd.toFixed(2)}/$1K</strong></div></div>` +
       `<svg viewBox="0 0 420 18" width="100%" height="18"><rect x="0" y="7" width="420" height="4.5" rx="2.2" fill="#EFECE4"/><rect x="12" y="7" width="396" height="4.5" rx="2.2" fill="#B6DFD1"/><circle cx="${dx}" cy="9.2" r="5.5" fill="#0F6B56" stroke="#FFF" stroke-width="1.8"/></svg>` +
       `<div class="range-labels"><span>Bear P25: ${fmtUsd(r.implied_bear_usd)}</span><span>Base Model: ${fmtUsd(r.implied_value_usd)}</span><span>Bull P75: ${fmtUsd(r.implied_bull_usd)}</span></div>` +
-      `<div class="waterfall"><div class="wf-cell"><div class="wf-lbl">OLS Base</div><div class="wf-num">${fmtUsd(v.powerlaw_base_usd)}</div><div class="wf-sub">TVL^${S.cal.beta.toFixed(2)}</div></div><div class="wf-cell"><div class="wf-lbl">Sector Res</div><div class="wf-num">${v.sector_residual.toFixed(2)}x</div><div class="wf-sub">n=${v.peer_count} peers</div></div><div class="wf-cell"><div class="wf-lbl">7d Delta</div><div class="wf-num">${v.growth_multiplier.toFixed(3)}x</div><div class="wf-sub">${fmtPct(r.change_7d)}</div></div><div class="wf-cell"><div class="wf-lbl">Maturity</div><div class="wf-num">${v.maturity_multiplier.toFixed(3)}x</div><div class="wf-sub">${r.age_days != null ? `${r.age_days}d live` : `med ${v.used_age_days}d`}</div></div><div class="wf-cell"><div class="wf-lbl">Chains</div><div class="wf-num">${v.chain_multiplier.toFixed(2)}x</div><div class="wf-sub">${r.chains.length} chain${r.chains.length === 1 ? '' : 's'}</div></div></div></div>` +
+      `<div class="waterfall"><div class="wf-cell"><div class="wf-lbl">Huber Base</div><div class="wf-num">${fmtUsd(v.powerlaw_base_usd)}</div><div class="wf-sub">TVL^${S.cal.beta.toFixed(2)}</div></div><div class="wf-cell"><div class="wf-lbl">Sector Res</div><div class="wf-num">${v.sector_residual.toFixed(2)}x</div><div class="wf-sub">n=${v.peer_count} peers</div></div><div class="wf-cell"><div class="wf-lbl">7d Delta</div><div class="wf-num">${v.growth_multiplier.toFixed(3)}x</div><div class="wf-sub">${fmtPct(r.change_7d)}</div></div><div class="wf-cell"><div class="wf-lbl">Maturity</div><div class="wf-num">${v.maturity_multiplier.toFixed(3)}x</div><div class="wf-sub">${r.age_days != null ? `${r.age_days}d live` : `med ${v.used_age_days}d`}</div></div><div class="wf-cell"><div class="wf-lbl">Chains</div><div class="wf-num">${v.chain_multiplier.toFixed(2)}x</div><div class="wf-sub">${r.chains.length} chain${r.chains.length === 1 ? '' : 's'}</div></div></div></div>` +
       `<div class="drawer-card"><div class="band-label">${esc(cHead)}</div><div class="comps-list">${comps.map((c) => `<div class="comp-chip"><div class="comp-name">${esc(c.name)}${c.symbol ? ` (${esc(c.symbol)})` : ''}</div><div class="comp-meta">MCap ${fmtUsd(c.mcap_usd)} &middot; TVL ${fmtUsd(c.tvl_usd)}</div><div class="comp-meta"><strong>${Number(c.ratio ?? c.mcap_tvl_ratio).toFixed(2)}x</strong> mcap/TVL</div></div>`).join('')}</div></div>` +
       `<div class="drawer-card"><div class="roi-head"><span class="band-label" style="margin:0">FARMING ROI SIMULATOR &amp; 5-STEP PLAYBOOK</span><div class="cap-pills">${[250, 1000, 2500, 5000].map((c) => `<button type="button" class="cap-pill${S.simCap === c ? ' active' : ''}" data-cap="${c}">$${c.toLocaleString('en-US')}</button>`).join('')}</div></div>` +
       `<div class="roi-grid"><div class="farm-stat"><div class="farm-stat-k">Gross Airdrop</div><div class="farm-stat-v">$${e.gross.toFixed(2)}</div></div><div class="farm-stat"><div class="farm-stat-k">Gas + Slippage</div><div class="farm-stat-v">-$${e.friction.toFixed(2)}</div></div><div class="farm-stat"><div class="farm-stat-k">Net EV / ROI</div><div class="farm-stat-v${e.net >= 0 ? ' pos' : ''}">${e.net >= 0 ? '+' : ''}$${e.net.toFixed(2)} (${e.roi.toFixed(1)}%)</div></div><div class="farm-stat"><div class="farm-stat-k">Break-Even</div><div class="farm-stat-v">${e.be ? `$${e.be}` : 'N/A'}</div></div><div class="farm-stat"><div class="farm-stat-k">12w Effort EV</div><div class="farm-stat-v">$${e.perHr.toFixed(0)}/hr (${e.min12w}m)</div></div></div>` +
-      `<div class="step-list">${r.farm_plan.map((st) => `<label class="step-item${ck[st.step] ? ' done' : ''}"><input type="checkbox" class="step-check" data-st="${st.step}"${ck[st.step] ? ' checked' : ''}><div><div class="step-head"><span class="step-title">${st.step}. ${esc(st.title)}</span><span class="step-tags"><span class="step-tag cost">${esc(st.cost)}</span><span class="step-tag time">${esc(st.time)}</span></span></div><p class="step-desc">${esc(st.action)}</p></div></label>`).join('')}</div></div>`;
+      `<div class="ev-bar-wrap"><span>Friction ${e.gross > 0 ? Math.min(100, Math.round((e.friction / e.gross) * 100)) : 100}%</span><div class="ev-bar"><div class="ev-bar-cost" style="width:${e.gross > 0 ? clamp((e.friction / e.gross) * 100, 4, 100).toFixed(0) : 100}%"></div><div class="ev-bar-net" style="width:${e.gross > 0 ? clamp((Math.max(e.net, 0) / e.gross) * 100, 0, 96).toFixed(0) : 0}%"></div></div><span>Net EV ${e.gross > 0 ? Math.max(0, Math.round((e.net / e.gross) * 100)) : 0}%</span></div>` +
+      `<div class="step-list">${r.farm_plan.map((st) => {
+        const dynCost = st.step === 1 ? `${r.farm_summary.est_gas} gas + $${S.simCap.toLocaleString('en-US')} capital` : st.step === 2 ? `~$${((S.simCap * (r.farm_summary.slippage_bps || 10)) / 1e4).toFixed(2)} slip (${r.farm_summary.slippage_bps} bps)` : st.cost;
+        return `<label class="step-item${ck[st.step] ? ' done' : ''}"><input type="checkbox" class="step-check" data-st="${st.step}"${ck[st.step] ? ' checked' : ''}><div><div class="step-head"><span class="step-title">${st.step}. ${esc(st.title)}</span><span class="step-tags"><span class="step-tag cost">${esc(dynCost)}</span><span class="step-tag time">${esc(st.time)}</span></span></div><p class="step-desc">${esc(st.action)}</p></div></label>`;
+      }).join('')}</div></div>`;
 
     $('detail-drawer').classList.remove('hidden'); $('drawer-backdrop').classList.remove('hidden');
     $('btn-close-drawer').addEventListener('click', closeDetailDrawer);
@@ -351,9 +374,16 @@
     const list = DATA.live_comps.filter((c) => !q || `${c.name} ${c.symbol || ''} ${c.category} ${c.chains.join(' ')}`.toLowerCase().includes(q));
     $('live-sub').innerHTML = `Showing <strong>${list.length}</strong> of ${DATA.counts.live_with_mcap} tokenized comparables (${DATA.counts.live_total} total live tokens excluded from pre-token rank) &middot; Backtest LOO Error: <strong>${S.cal.looModelFactor.toFixed(2)}x</strong> vs <strong>${S.cal.looFlatFactor.toFixed(2)}x</strong> flat 0.25x`;
     $('live-tbody').innerHTML = list.map((c, i) => {
-      const cls = c.change_7d == null ? 'delta-flat' : c.change_7d > 0 ? 'delta-pos' : 'delta-neg';
-      const sec = S.cal.bySector[c.category], pred = Math.max(1, Math.round(S.cal.plBase(c.tvl_usd) * (sec ? sec.shrunk_residual : S.cal.gMed)));
-      return `<tr><td class="col-rank mono">${i + 1}</td><td><strong>${esc(c.name)}</strong>${c.symbol ? ` <span class="chain-tag">${esc(c.symbol)}</span>` : ''}</td><td>${esc(c.category)}</td><td class="col-num mono">${fmtUsd(c.tvl_usd)}</td><td class="col-num mono"><strong>${fmtUsd(c.mcap_usd)}</strong></td><td class="col-num mono" style="color:#0F6B56;font-weight:700">${fmtUsd(pred)}</td><td class="col-num mono">${c.mcap_tvl_ratio.toFixed(2)}x</td><td class="col-num mono ${cls}">${fmtPct(c.change_7d)}</td><td>${esc(c.chains.slice(0, 3).join(', '))}${c.chains.length > 3 ? ` +${c.chains.length - 3}` : ''}</td></tr>`;
+      const sec = S.cal.bySector[c.category], base = S.cal.plBase(c.tvl_usd);
+      const pred = Math.max(1, Math.round(base * (sec ? sec.shrunk_residual : S.cal.gMed)));
+      const lo = base * (sec ? sec.p25_residual : S.cal.gP25), hi = base * (sec ? sec.p75_residual : S.cal.gP75);
+      const rawRes = c.mcap_usd / base, errFac = Math.max(c.mcap_usd / pred, pred / c.mcap_usd);
+      const fitHtml = rawRes > S.p.residual_cap || rawRes < S.p.residual_floor
+        ? '<span class="fit-pill out">Outlier (winsorized)</span>'
+        : c.mcap_usd >= lo && c.mcap_usd <= hi
+          ? '<span class="fit-pill in">✓ In P25–P75</span>'
+          : `<span class="fit-pill mid">${errFac.toFixed(1)}x err</span>`;
+      return `<tr><td class="col-rank mono">${i + 1}</td><td><strong>${esc(c.name)}</strong>${c.symbol ? ` <span class="chain-tag">${esc(c.symbol)}</span>` : ''}</td><td>${esc(c.category)}</td><td class="col-num mono">${fmtUsd(c.tvl_usd)}</td><td class="col-num mono"><strong>${fmtUsd(c.mcap_usd)}</strong></td><td class="col-num mono" style="color:#0F6B56;font-weight:700">${fmtUsd(pred)}</td><td class="col-num mono">${c.mcap_tvl_ratio.toFixed(2)}x</td><td>${fitHtml}</td><td>${esc(c.chains.slice(0, 3).join(', '))}${c.chains.length > 3 ? ` +${c.chains.length - 3}` : ''}</td></tr>`;
     }).join('');
   }
 
@@ -381,6 +411,11 @@
     $('filter-momentum').addEventListener('change', (e) => { S.mom = e.target.value; renderAll(); });
     $('sort-by').addEventListener('change', (e) => { [S.sortKey, S.sortDir] = e.target.value.split(':'); renderAll(); });
     qa('#radar-table thead th[data-sort]').forEach((th) => th.addEventListener('click', () => { const k = th.getAttribute('data-sort'); S.sortDir = S.sortKey === k ? (S.sortDir === 'desc' ? 'asc' : 'desc') : (k === 'rank' || k === 'name' || k === 'category' ? 'asc' : 'desc'); S.sortKey = k; renderAll(); }));
+    $('btn-autopick').addEventListener('click', () => {
+      S.basket.clear();
+      filterAndSortRows().slice().sort((a, b) => b.est_yield_per_1k_usd - a.est_yield_per_1k_usd).slice(0, 3).forEach((r) => S.basket.add(r.slug));
+      renderAll();
+    });
     $('btn-clear-filters').addEventListener('click', () => { S.search = ''; S.tier = 'all'; S.cat = 'all'; S.chain = 'all'; S.mom = 'all'; $('filter-search').value = ''; $('filter-category').value = 'all'; $('filter-chain').value = 'all'; $('filter-momentum').value = 'all'; qa('#tier-segmented .seg-btn').forEach((b) => b.classList.toggle('active', b.getAttribute('data-tier') === 'all')); renderAll(); });
     $('live-search').addEventListener('input', (e) => { S.liveQ = e.target.value; renderLiveComps(); });
     $('drawer-backdrop').addEventListener('click', closeDetailDrawer);

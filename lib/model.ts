@@ -40,7 +40,7 @@ export interface ModelConfig {
 }
 
 export const DEFAULT_CONFIG: ModelConfig = {
-  version: 'powerlaw-bayes-v3',
+  version: 'huber-powerlaw-bayes-v4',
   prior_weight: 5,
   residual_floor: 0.1,
   residual_cap: 4.0,
@@ -234,27 +234,52 @@ export function parseSnapshot(raw: string): SnapshotDocument {
   return doc as SnapshotDocument;
 }
 
+function fitHuberLine(xs: number[], ys: number[], delta = 0.6): { alpha: number; beta: number } {
+  const n = xs.length;
+  if (n === 0) return { alpha: 3.0, beta: 0.54 };
+  const w = xs.map(() => 1);
+  let alpha = 3.0;
+  let beta = 0.54;
+  for (let it = 0; it < 15; it++) {
+    let sw = 0;
+    let sx = 0;
+    let sy = 0;
+    for (let i = 0; i < n; i++) {
+      sw += w[i]!;
+      sx += w[i]! * xs[i]!;
+      sy += w[i]! * ys[i]!;
+    }
+    const mx = sx / sw;
+    const my = sy / sw;
+    let num = 0;
+    let den = 0;
+    for (let i = 0; i < n; i++) {
+      num += w[i]! * (xs[i]! - mx) * (ys[i]! - my);
+      den += w[i]! * (xs[i]! - mx) ** 2;
+    }
+    beta = den > 0 ? num / den : 0.54;
+    alpha = my - beta * mx;
+    for (let i = 0; i < n; i++) {
+      const r = Math.abs(ys[i]! - (alpha + beta * xs[i]!));
+      w[i] = r <= delta ? 1 : delta / r;
+    }
+  }
+  return { alpha, beta };
+}
+
 export function fitPowerLawAndCalibration(
   protocols: SnapshotProtocol[],
   cfg: ModelConfig,
 ): { fit: PowerLawFit; byCategory: Record<string, CategoryCalibration>; liveComps: LiveCompRow[] } {
   const rawLive = protocols
     .filter((p) => hasRecordedToken(p) && p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0)
-    .sort((a, b) => (b.mcap_usd! - a.mcap_usd!) || (a.slug < b.slug ? -1 : 1));
+    .sort((a, b) => (b.tvl_usd - a.tvl_usd) || (a.slug < b.slug ? -1 : 1));
 
   const nAll = rawLive.length;
   const xs = rawLive.map((p) => Math.log10(p.tvl_usd));
   const ys = rawLive.map((p) => Math.log10(p.mcap_usd!));
-  const mx = nAll > 0 ? xs.reduce((a, b) => a + b, 0) / nAll : 8;
+  const { alpha, beta } = fitHuberLine(xs, ys, 0.6);
   const my = nAll > 0 ? ys.reduce((a, b) => a + b, 0) / nAll : 7.3;
-  let num = 0;
-  let den = 0;
-  for (let i = 0; i < nAll; i++) {
-    num += (xs[i]! - mx) * (ys[i]! - my);
-    den += (xs[i]! - mx) ** 2;
-  }
-  const beta = den > 0 ? num / den : 0.65;
-  const alpha = my - beta * mx;
   const ssRes = ys.reduce((s, y, i) => s + (y - (alpha + beta * xs[i]!)) ** 2, 0);
   const ssTot = ys.reduce((s, y) => s + (y - my) ** 2, 0);
   const r2 = ssTot > 0 ? 1 - ssRes / ssTot : 0;
@@ -312,7 +337,7 @@ export function fitPowerLawAndCalibration(
     };
   }
 
-  // Leave-One-Out Cross-Validation backtest across all live-token comparables.
+  // Leave-One-Out Cross-Validation backtest across all live-token comparables (re-fitting Huber line per fold).
   const modelErrs: number[] = [];
   const flatErrs: number[] = [];
   let inBand = 0;
@@ -320,12 +345,16 @@ export function fitPowerLawAndCalibration(
   for (let i = 0; i < nAll; i++) {
     const target = rawLive[i]!;
     const tCat = target.category ?? 'Other';
-    const base = powerLawBase(target.tvl_usd);
+    const xtr = xs.filter((_, j) => j !== i);
+    const ytr = ys.filter((_, j) => j !== i);
+    const fold = fitHuberLine(xtr, ytr, 0.6);
+    const foldBase = (tvl: number): number => 10 ** (fold.alpha + fold.beta * Math.log10(Math.max(tvl, 1)));
+    const base = foldBase(target.tvl_usd);
     flatErrs.push(Math.abs(Math.log10((target.tvl_usd * 0.25) / target.mcap_usd!)));
 
     const otherAll = rawLive
       .filter((_, j) => j !== i)
-      .map((p) => clamp(p.mcap_usd! / powerLawBase(p.tvl_usd), cfg.residual_floor, cfg.residual_cap))
+      .map((p) => clamp(p.mcap_usd! / foldBase(p.tvl_usd), cfg.residual_floor, cfg.residual_cap))
       .sort((a, b) => a - b);
     const oMed = otherAll.length ? quantile(otherAll, 0.5) : 1;
     const oP25 = otherAll.length ? quantile(otherAll, 0.25) : 0.35;
@@ -333,7 +362,7 @@ export function fitPowerLawAndCalibration(
 
     const peerRes = rawLive
       .filter((p, j) => j !== i && (p.category ?? 'Other') === tCat)
-      .map((p) => clamp(p.mcap_usd! / powerLawBase(p.tvl_usd), cfg.residual_floor, cfg.residual_cap))
+      .map((p) => clamp(p.mcap_usd! / foldBase(p.tvl_usd), cfg.residual_floor, cfg.residual_cap))
       .sort((a, b) => a - b);
     const pn = peerRes.length;
     const shr = pn ? logShrink(quantile(peerRes, 0.5), oMed, pn) : oMed;

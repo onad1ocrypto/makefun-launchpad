@@ -61,7 +61,7 @@
 <select id="filter-momentum" class="ctrl-select"><option value="all">Any 7d Δ</option><option value="pos">Positive 7d (&gt;0%)</option><option value="surge">Fast Growth (&gt;+5%)</option><option value="neg">Pullback (&lt;0%)</option></select>
 <select id="sort-by" class="ctrl-select"><option value="implied_value_usd:desc">Sort: Implied FDV</option><option value="tvl_usd:desc">Sort: TVL</option><option value="change_7d:desc">Sort: 7d Growth</option><option value="est_yield_per_1k_usd:desc">Sort: Est. Yield / $1K</option><option value="age_days:desc">Sort: Pre-Token Age</option><option value="effective_multiple:desc">Sort: Eff. Multiple</option></select>
 </div>
-<div class="active-bar"><div class="active-summary" id="active-summary"></div><div class="active-chips" id="active-chips"></div><button type="button" class="btn-clear hidden" id="btn-clear-filters">Clear filters</button></div>
+<div class="active-bar"><div class="active-summary" id="active-summary"></div><div class="active-chips" id="active-chips"></div><div class="active-actions"><button type="button" class="btn-autopick" id="btn-autopick">+ Auto-Pick Top 3</button><button type="button" class="btn-clear hidden" id="btn-clear-filters">Clear filters</button></div></div>
 </section>
 
 <section class="table-card"><div class="table-scroll"><table class="radar-table" id="radar-table">
@@ -72,12 +72,12 @@
 
 <main id="view-live" class="hidden">
 <section class="cal-grid">
-<div class="cal-card"><div class="visual-right-head"><span class="band-label">OLS POWER-LAW FIT ON 128 LIVE COMPS (LOG TVL VS. LOG MCAP)</span><span class="legend-inline"><i class="dot-leg teal"></i>Fitted Power-Law<i class="dot-leg amber"></i>Flat 0.25x</span></div><div id="comps-scatter-plot" class="svg-plot-box"></div></div>
+<div class="cal-card"><div class="visual-right-head"><span class="band-label">HUBER ROBUST POWER-LAW FIT ON 128 LIVE COMPS (LOG TVL VS. LOG MCAP)</span><span class="legend-inline"><i class="dot-leg teal"></i>Huber Power-Law<i class="dot-leg amber"></i>Flat 0.25x</span></div><div id="comps-scatter-plot" class="svg-plot-box"></div></div>
 <div class="cal-card"><div class="visual-right-head"><span class="band-label">EMPIRICAL BAYES SECTOR RESIDUALS (RAW &rarr; SHRUNK VS. 1.0x CURVE)</span><span class="legend-inline"><i class="dot-leg hollow"></i>Raw<i class="dot-leg teal"></i>Shrunk</span></div><div id="shrinkage-plot" class="svg-plot-box"></div></div>
 </section>
 <section class="live-toolbar"><div class="active-summary" id="live-sub"></div><div class="search-box" style="max-width:300px"><input type="search" id="live-search" placeholder="Filter live comps by name, symbol, sector..." autocomplete="off"></div></section>
 <section class="table-card"><div class="table-scroll"><table class="radar-table" id="live-table">
-<thead><tr><th class="col-rank">#</th><th>Protocol &amp; Ticker</th><th>Sector</th><th class="col-num">TVL</th><th class="col-num">Actual MCap</th><th class="col-num">Model Pred</th><th class="col-num">MCap/TVL</th><th class="col-num">7d Δ</th><th>Chains</th></tr></thead>
+<thead><tr><th class="col-rank">#</th><th>Protocol &amp; Ticker</th><th>Sector</th><th class="col-num">TVL</th><th class="col-num">Actual MCap</th><th class="col-num">Model Pred</th><th class="col-num">MCap/TVL</th><th>Backtest Fit</th><th>Chains</th></tr></thead>
 <tbody id="live-tbody"></tbody>
 </table></div></section>
 </main>
