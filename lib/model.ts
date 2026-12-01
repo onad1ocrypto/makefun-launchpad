@@ -1,5 +1,5 @@
-// Empirical peer-calibrated token launch valuation model and farming playbook engine.
-// Standard library only (Node 22 erasable TypeScript). Deterministic, zero hardcoded protocol names.
+// Econometric Power-Law + Log-Space Empirical Bayes token launch valuation model
+// and quantitative farming playbook engine (Node 22 stdlib only, deterministic, zero hardcoded names).
 
 export interface SnapshotProtocol {
   slug: string;
@@ -25,8 +25,8 @@ export interface SnapshotDocument {
 export interface ModelConfig {
   version: string;
   prior_weight: number;
-  ratio_floor: number;
-  ratio_cap: number;
+  residual_floor: number;
+  residual_cap: number;
   growth_weight: number;
   growth_scale: number;
   growth_floor: number;
@@ -40,10 +40,10 @@ export interface ModelConfig {
 }
 
 export const DEFAULT_CONFIG: ModelConfig = {
-  version: 'log-empirical-bayes-v1',
+  version: 'powerlaw-bayes-v3',
   prior_weight: 5,
-  ratio_floor: 0.03,
-  ratio_cap: 1.5,
+  residual_floor: 0.1,
+  residual_cap: 4.0,
   growth_weight: 0.35,
   growth_scale: 45,
   growth_floor: -60,
@@ -56,13 +56,30 @@ export const DEFAULT_CONFIG: ModelConfig = {
   airdrop_share: 0.075,
 };
 
+export interface PowerLawFit {
+  alpha: number;
+  beta: number;
+  r2: number;
+  n: number;
+  global_residual_median: number;
+  global_residual_p25: number;
+  global_residual_p75: number;
+  loo_model_log_err: number;
+  loo_model_factor_err: number;
+  loo_flat_log_err: number;
+  loo_flat_factor_err: number;
+  loo_error_reduction_pct: number;
+  loo_in_band_count: number;
+}
+
 export interface CategoryCalibration {
   category: string;
   peer_count: number;
-  raw_median: number;
-  shrunk_multiple: number;
-  p25: number;
-  p75: number;
+  raw_residual: number;
+  shrunk_residual: number;
+  p25_residual: number;
+  p75_residual: number;
+  raw_mcap_tvl_median: number;
   top_comps: { slug: string; name: string; symbol: string | null; tvl_usd: number; mcap_usd: number; ratio: number }[];
 }
 
@@ -80,6 +97,7 @@ export interface BoardRow {
   slug: string;
   name: string;
   tier: 'watchlist' | 'early';
+  catalyst: string;
   category: string;
   chains: string[];
   tvl_usd: number;
@@ -89,12 +107,14 @@ export interface BoardRow {
   implied_value_usd: number;
   implied_bear_usd: number;
   implied_bull_usd: number;
+  effective_multiple: number;
   est_yield_per_1k_usd: number;
   valuation: {
-    peer_multiple: number;
+    powerlaw_base_usd: number;
+    sector_residual: number;
     peer_count: number;
-    peer_p25: number;
-    peer_p75: number;
+    p25_residual: number;
+    p75_residual: number;
     growth_multiplier: number;
     maturity_multiplier: number;
     chain_multiplier: number;
@@ -124,6 +144,7 @@ export interface LiveCompRow {
   tvl_usd: number;
   mcap_usd: number;
   mcap_tvl_ratio: number;
+  pred_mcap_usd: number;
   change_7d: number | null;
   listed_at: string | null;
 }
@@ -133,7 +154,7 @@ export interface RadarPayload {
   source: string;
   floor_usd: number;
   config: ModelConfig;
-  global_median_multiple: number;
+  fit: PowerLawFit;
   median_pretoken_age_days: number;
   counts: {
     total_protocols: number;
@@ -177,8 +198,7 @@ function quantile(sorted: number[], q: number): number {
   const idx = (sorted.length - 1) * q;
   const lo = Math.floor(idx);
   const hi = Math.ceil(idx);
-  if (lo === hi) return sorted[lo]!;
-  return sorted[lo]! + (sorted[hi]! - sorted[lo]!) * (idx - lo);
+  return lo === hi ? sorted[lo]! : sorted[lo]! + (sorted[hi]! - sorted[lo]!) * (idx - lo);
 }
 
 export function computeAgeDays(asOf: string, listedAt: string | null): number | null {
@@ -214,61 +234,62 @@ export function parseSnapshot(raw: string): SnapshotDocument {
   return doc as SnapshotDocument;
 }
 
-export function calibrateCategoryMultiples(
+export function fitPowerLawAndCalibration(
   protocols: SnapshotProtocol[],
   cfg: ModelConfig,
-): { globalMedian: number; globalP25: number; globalP75: number; byCategory: Record<string, CategoryCalibration>; liveComps: LiveCompRow[] } {
-  const liveComps: LiveCompRow[] = [];
-  const allRatios: number[] = [];
-  const catBuckets = new Map<string, { ratios: number[]; comps: LiveCompRow[] }>();
+): { fit: PowerLawFit; byCategory: Record<string, CategoryCalibration>; liveComps: LiveCompRow[] } {
+  const rawLive = protocols
+    .filter((p) => hasRecordedToken(p) && p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0)
+    .sort((a, b) => (b.mcap_usd! - a.mcap_usd!) || (a.slug < b.slug ? -1 : 1));
 
-  for (const p of protocols) {
-    if (!hasRecordedToken(p) || p.mcap_usd === null || p.mcap_usd <= 0 || p.tvl_usd <= 0) continue;
-    const rawRatio = p.mcap_usd / p.tvl_usd;
-    const winsorized = clamp(rawRatio, cfg.ratio_floor, cfg.ratio_cap);
+  const nAll = rawLive.length;
+  const xs = rawLive.map((p) => Math.log10(p.tvl_usd));
+  const ys = rawLive.map((p) => Math.log10(p.mcap_usd!));
+  const mx = nAll > 0 ? xs.reduce((a, b) => a + b, 0) / nAll : 8;
+  const my = nAll > 0 ? ys.reduce((a, b) => a + b, 0) / nAll : 7.3;
+  let num = 0;
+  let den = 0;
+  for (let i = 0; i < nAll; i++) {
+    num += (xs[i]! - mx) * (ys[i]! - my);
+    den += (xs[i]! - mx) ** 2;
+  }
+  const beta = den > 0 ? num / den : 0.65;
+  const alpha = my - beta * mx;
+  const ssRes = ys.reduce((s, y, i) => s + (y - (alpha + beta * xs[i]!)) ** 2, 0);
+  const ssTot = ys.reduce((s, y) => s + (y - my) ** 2, 0);
+  const r2 = ssTot > 0 ? 1 - ssRes / ssTot : 0;
+
+  const powerLawBase = (tvl: number): number => 10 ** (alpha + beta * Math.log10(Math.max(tvl, 1)));
+  const logShrink = (cv: number, gv: number, n: number): number =>
+    Math.exp((n * Math.log(Math.max(cv, 1e-4)) + cfg.prior_weight * Math.log(Math.max(gv, 1e-4))) / (n + cfg.prior_weight));
+
+  const allResiduals = rawLive
+    .map((p) => clamp(p.mcap_usd! / powerLawBase(p.tvl_usd), cfg.residual_floor, cfg.residual_cap))
+    .sort((a, b) => a - b);
+  const gMed = allResiduals.length > 0 ? quantile(allResiduals, 0.5) : 1.0;
+  const gP25 = allResiduals.length > 0 ? quantile(allResiduals, 0.25) : 0.35;
+  const gP75 = allResiduals.length > 0 ? quantile(allResiduals, 0.75) : 2.5;
+
+  const catBuckets = new Map<string, { residuals: number[]; rawRatios: number[]; comps: SnapshotProtocol[] }>();
+  for (const p of rawLive) {
     const cat = p.category ?? 'Other';
-    const row: LiveCompRow = {
-      slug: p.slug,
-      name: p.name,
-      symbol: p.symbol,
-      category: cat,
-      chains: p.chains,
-      tvl_usd: p.tvl_usd,
-      mcap_usd: p.mcap_usd,
-      mcap_tvl_ratio: roundTo(rawRatio, 3),
-      change_7d: p.change_7d,
-      listed_at: p.listed_at,
-    };
-    liveComps.push(row);
-    allRatios.push(winsorized);
-    let bucket = catBuckets.get(cat);
-    if (!bucket) {
-      bucket = { ratios: [], comps: [] };
-      catBuckets.set(cat, bucket);
+    let b = catBuckets.get(cat);
+    if (!b) {
+      b = { residuals: [], rawRatios: [], comps: [] };
+      catBuckets.set(cat, b);
     }
-    bucket.ratios.push(winsorized);
-    bucket.comps.push(row);
+    b.residuals.push(clamp(p.mcap_usd! / powerLawBase(p.tvl_usd), cfg.residual_floor, cfg.residual_cap));
+    b.rawRatios.push(p.mcap_usd! / p.tvl_usd);
+    b.comps.push(p);
   }
 
-  allRatios.sort((a, b) => a - b);
-  const globalMedian = allRatios.length > 0 ? quantile(allRatios, 0.5) : 0.22;
-  const globalP25 = allRatios.length > 0 ? quantile(allRatios, 0.25) : 0.08;
-  const globalP75 = allRatios.length > 0 ? quantile(allRatios, 0.75) : 0.65;
-
-  liveComps.sort((a, b) => b.mcap_usd - a.mcap_usd || (a.slug < b.slug ? -1 : 1));
-
-  const logShrink = (catVal: number, globalVal: number, n: number): number =>
-    Math.exp((n * Math.log(Math.max(catVal, 1e-4)) + cfg.prior_weight * Math.log(Math.max(globalVal, 1e-4))) / (n + cfg.prior_weight));
-
   const byCategory: Record<string, CategoryCalibration> = {};
-  for (const [cat, bucket] of [...catBuckets.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
-    const sorted = [...bucket.ratios].sort((a, b) => a - b);
-    const n = sorted.length;
-    const rawMed = quantile(sorted, 0.5);
-    const shrunk = logShrink(rawMed, globalMedian, n);
-    const shrunkP25 = logShrink(quantile(sorted, 0.25), globalP25, n);
-    const shrunkP75 = logShrink(quantile(sorted, 0.75), globalP75, n);
-    const topComps = [...bucket.comps]
+  for (const [cat, b] of [...catBuckets.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
+    const sRes = [...b.residuals].sort((a, b) => a - b);
+    const sRat = [...b.rawRatios].sort((a, b) => a - b);
+    const n = sRes.length;
+    const rawMed = quantile(sRes, 0.5);
+    const topComps = [...b.comps]
       .sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : 1))
       .slice(0, 3)
       .map((c) => ({
@@ -276,24 +297,96 @@ export function calibrateCategoryMultiples(
         name: c.name,
         symbol: c.symbol,
         tvl_usd: c.tvl_usd,
-        mcap_usd: c.mcap_usd,
-        ratio: c.mcap_tvl_ratio,
+        mcap_usd: c.mcap_usd!,
+        ratio: roundTo(c.mcap_usd! / c.tvl_usd, 3),
       }));
     byCategory[cat] = {
       category: cat,
       peer_count: n,
-      raw_median: roundTo(rawMed, 3),
-      shrunk_multiple: roundTo(shrunk, 4),
-      p25: roundTo(shrunkP25, 4),
-      p75: roundTo(shrunkP75, 4),
+      raw_residual: roundTo(rawMed, 4),
+      shrunk_residual: roundTo(logShrink(rawMed, gMed, n), 4),
+      p25_residual: roundTo(logShrink(quantile(sRes, 0.25), gP25, n), 4),
+      p75_residual: roundTo(logShrink(quantile(sRes, 0.75), gP75, n), 4),
+      raw_mcap_tvl_median: roundTo(quantile(sRat, 0.5), 3),
       top_comps: topComps,
     };
   }
 
+  // Leave-One-Out Cross-Validation backtest across all live-token comparables.
+  const modelErrs: number[] = [];
+  const flatErrs: number[] = [];
+  let inBand = 0;
+
+  for (let i = 0; i < nAll; i++) {
+    const target = rawLive[i]!;
+    const tCat = target.category ?? 'Other';
+    const base = powerLawBase(target.tvl_usd);
+    flatErrs.push(Math.abs(Math.log10((target.tvl_usd * 0.25) / target.mcap_usd!)));
+
+    const otherAll = rawLive
+      .filter((_, j) => j !== i)
+      .map((p) => clamp(p.mcap_usd! / powerLawBase(p.tvl_usd), cfg.residual_floor, cfg.residual_cap))
+      .sort((a, b) => a - b);
+    const oMed = otherAll.length ? quantile(otherAll, 0.5) : 1;
+    const oP25 = otherAll.length ? quantile(otherAll, 0.25) : 0.35;
+    const oP75 = otherAll.length ? quantile(otherAll, 0.75) : 2.5;
+
+    const peerRes = rawLive
+      .filter((p, j) => j !== i && (p.category ?? 'Other') === tCat)
+      .map((p) => clamp(p.mcap_usd! / powerLawBase(p.tvl_usd), cfg.residual_floor, cfg.residual_cap))
+      .sort((a, b) => a - b);
+    const pn = peerRes.length;
+    const shr = pn ? logShrink(quantile(peerRes, 0.5), oMed, pn) : oMed;
+    const shr25 = pn ? logShrink(quantile(peerRes, 0.25), oP25, pn) : oP25;
+    const shr75 = pn ? logShrink(quantile(peerRes, 0.75), oP75, pn) : oP75;
+
+    const pred = base * shr;
+    modelErrs.push(Math.abs(Math.log10(pred / target.mcap_usd!)));
+    if (target.mcap_usd! >= base * shr25 && target.mcap_usd! <= base * shr75) inBand++;
+  }
+
+  modelErrs.sort((a, b) => a - b);
+  flatErrs.sort((a, b) => a - b);
+  const looModelLog = modelErrs.length ? quantile(modelErrs, 0.5) : 0;
+  const looFlatLog = flatErrs.length ? quantile(flatErrs, 0.5) : 0;
+  const looModelFactor = 10 ** looModelLog;
+  const looFlatFactor = 10 ** looFlatLog;
+  const reductionPct = looFlatFactor > 0 ? ((looFlatFactor - looModelFactor) / looFlatFactor) * 100 : 0;
+
+  const liveComps: LiveCompRow[] = rawLive.map((p) => {
+    const cat = p.category ?? 'Other';
+    const shr = byCategory[cat]?.shrunk_residual ?? gMed;
+    return {
+      slug: p.slug,
+      name: p.name,
+      symbol: p.symbol,
+      category: cat,
+      chains: p.chains,
+      tvl_usd: p.tvl_usd,
+      mcap_usd: p.mcap_usd!,
+      mcap_tvl_ratio: roundTo(p.mcap_usd! / p.tvl_usd, 3),
+      pred_mcap_usd: Math.max(1, Math.round(powerLawBase(p.tvl_usd) * shr)),
+      change_7d: p.change_7d,
+      listed_at: p.listed_at,
+    };
+  });
+
   return {
-    globalMedian: roundTo(globalMedian, 4),
-    globalP25: roundTo(globalP25, 4),
-    globalP75: roundTo(globalP75, 4),
+    fit: {
+      alpha: roundTo(alpha, 4),
+      beta: roundTo(beta, 4),
+      r2: roundTo(r2, 4),
+      n: nAll,
+      global_residual_median: roundTo(gMed, 4),
+      global_residual_p25: roundTo(gP25, 4),
+      global_residual_p75: roundTo(gP75, 4),
+      loo_model_log_err: roundTo(looModelLog, 4),
+      loo_model_factor_err: roundTo(looModelFactor, 2),
+      loo_flat_log_err: roundTo(looFlatLog, 4),
+      loo_flat_factor_err: roundTo(looFlatFactor, 2),
+      loo_error_reduction_pct: roundTo(reductionPct, 1),
+      loo_in_band_count: inBand,
+    },
     byCategory,
     liveComps,
   };
@@ -408,78 +501,48 @@ function getCategoryPlaybook(category: string): CategoryPlaybook {
     case 'Onchain Capital Allocator':
       return {
         depositTitle: 'Allocate to curated vault',
-        depositAction: (name, chain, size) =>
-          `Deposit ${size} in USDC or blue-chip collateral into ${name}'s primary curated vault on ${chain} to accrue curator and underlying-market points.`,
+        depositAction: (n, c, sz) => `Deposit ${sz} in USDC or blue-chip collateral into ${n}'s primary curated vault on ${c} to accrue curator and underlying-market points.`,
         activeTitle: 'Rotate and compound across vaults',
-        activeAction: (name, chain) =>
-          `Split allocation across 2 curated ${name} vaults on ${chain}, claim accrued rewards bi-weekly, and rebalance if cap utilization shifts.`,
-        cadence: 'Bi-weekly (10m)',
-        setupTime: '15-20m',
-        setupMinutes: 18,
-        weeklyMinutes: 5,
-        slippageBps: 8,
+        activeAction: (n, c) => `Split allocation across 2 curated ${n} vaults on ${c}, claim accrued rewards bi-weekly, and rebalance if cap utilization shifts.`,
+        cadence: 'Bi-weekly (10m)', setupTime: '15-20m', setupMinutes: 18, weeklyMinutes: 5, slippageBps: 8,
       };
     case 'Lending':
     case 'Uncollateralized Lending':
     case 'Collateral Markets':
       return {
         depositTitle: 'Supply collateral and open conservative borrow',
-        depositAction: (name, chain, size) =>
-          `Supply ${size} of ETH, BTC, or stablecoins on ${name} (${chain}) and borrow 30%-40% LTV in a correlated asset to capture both supply and borrow multipliers.`,
+        depositAction: (n, c, sz) => `Supply ${sz} of ETH, BTC, or stablecoins on ${n} (${c}) and borrow 30%-40% LTV in a correlated asset to capture both supply and borrow multipliers.`,
         activeTitle: 'Maintain health factor and repay cycle',
-        activeAction: (name, chain) =>
-          `Check LTV health factor (>1.8) weekly on ${name} (${chain}), execute one partial repay/re-borrow cycle per month to log active borrower history.`,
-        cadence: 'Weekly (5m)',
-        setupTime: '15-25m',
-        setupMinutes: 20,
-        weeklyMinutes: 5,
-        slippageBps: 10,
+        activeAction: (n, c) => `Check LTV health factor (>1.8) weekly on ${n} (${c}), execute one partial repay/re-borrow cycle per month to log active borrower history.`,
+        cadence: 'Weekly (5m)', setupTime: '15-25m', setupMinutes: 20, weeklyMinutes: 5, slippageBps: 10,
       };
     case 'Dexs':
     case 'Liquidity Manager':
       return {
         depositTitle: 'Provide concentrated liquidity and log swaps',
-        depositAction: (name, chain, size) =>
-          `Execute 3-5 organic spot swaps ($50-$200 each) on ${name} (${chain}), then deploy ${size} into a tight blue-chip or stable LP range.`,
+        depositAction: (n, c, sz) => `Execute 3-5 organic spot swaps ($50-$200 each) on ${n} (${c}), then deploy ${sz} into a tight blue-chip or stable LP range.`,
         activeTitle: 'Generate weekly swap volume and rebalance LP',
-        activeAction: (name, chain) =>
-          `Run 2-3 swaps weekly on ${name} (${chain}) across distinct days and tighten LP range whenever price exits range to keep fee-earning uptime above 80%.`,
-        cadence: 'Weekly (15m)',
-        setupTime: '20m',
-        setupMinutes: 20,
-        weeklyMinutes: 15,
-        slippageBps: 25,
+        activeAction: (n, c) => `Run 2-3 swaps weekly on ${n} (${c}) across distinct days and tighten LP range whenever price exits range to keep fee-earning uptime above 80%.`,
+        cadence: 'Weekly (15m)', setupTime: '20m', setupMinutes: 20, weeklyMinutes: 15, slippageBps: 25,
       };
     case 'Derivatives':
     case 'Interest Rate Derivatives':
       return {
         depositTitle: 'Deposit margin and open delta-neutral trades',
-        depositAction: (name, chain, size) =>
-          `Deposit ${size} margin into ${name} on ${chain} and open low-leverage (1.5x-2x) or hedged perpetual positions to build maker volume and open-interest hours.`,
+        depositAction: (n, c, sz) => `Deposit ${sz} margin into ${n} on ${c} and open low-leverage (1.5x-2x) or hedged perpetual positions to build maker volume and open-interest hours.`,
         activeTitle: 'Sustain weekly volume and funding capture',
-        activeAction: (name, chain) =>
-          `Place limit (maker) orders on ${name} (${chain}) across 3+ days per week to minimize taker fees while maintaining steady open interest.`,
-        cadence: '2-3x/wk (20m)',
-        setupTime: '20-30m',
-        setupMinutes: 25,
-        weeklyMinutes: 20,
-        slippageBps: 30,
+        activeAction: (n, c) => `Place limit (maker) orders on ${n} (${c}) across 3+ days per week to minimize taker fees while maintaining steady open interest.`,
+        cadence: '2-3x/wk (20m)', setupTime: '20-30m', setupMinutes: 25, weeklyMinutes: 20, slippageBps: 30,
       };
     case 'RWA':
     case 'CeDeFi':
     case 'OTC Marketplace':
       return {
         depositTitle: 'Mint or subscribe to yield-bearing RWA',
-        depositAction: (name, chain, size) =>
-          `Complete any required wallet verification and allocate ${size} in USDC into ${name}'s yield-bearing RWA token or treasury vault on ${chain}.`,
+        depositAction: (n, c, sz) => `Complete any required wallet verification and allocate ${sz} in USDC into ${n}'s yield-bearing RWA token or treasury vault on ${c}.`,
         activeTitle: 'Hold through epochs and use in DeFi',
-        activeAction: (name, chain) =>
-          `Hold ${name}'s receipt token on ${chain} for at least 60-90 days across full yield epochs, and pair it in a supported DeFi pool if eligible for boosted points.`,
-        cadence: 'Monthly (10m)',
-        setupTime: '20-35m',
-        setupMinutes: 25,
-        weeklyMinutes: 3,
-        slippageBps: 10,
+        activeAction: (n, c) => `Hold ${n}'s receipt token on ${c} for at least 60-90 days across full yield epochs, and pair it in a supported DeFi pool if eligible for boosted points.`,
+        cadence: 'Monthly (10m)', setupTime: '20-35m', setupMinutes: 25, weeklyMinutes: 3, slippageBps: 10,
       };
     case 'Basis Trading':
     case 'Yield':
@@ -488,16 +551,10 @@ function getCategoryPlaybook(category: string): CategoryPlaybook {
     case 'Leveraged Farming':
       return {
         depositTitle: 'Mint yield strategy token and stake',
-        depositAction: (name, chain, size) =>
-          `Deposit ${size} in stablecoins or ETH into ${name}'s flagship basis/yield vault on ${chain} and stake the receipt token for full epoch weighting.`,
+        depositAction: (n, c, sz) => `Deposit ${sz} in stablecoins or ETH into ${n}'s flagship basis/yield vault on ${c} and stake the receipt token for full epoch weighting.`,
         activeTitle: 'Compound epochs and diversify tenor',
-        activeAction: (name, chain) =>
-          `Maintain uninterrupted stake on ${name} (${chain}) across 4+ consecutive weekly epochs; roll matured tranches rather than withdrawing mid-epoch.`,
-        cadence: 'Bi-weekly (10m)',
-        setupTime: '15m',
-        setupMinutes: 15,
-        weeklyMinutes: 5,
-        slippageBps: 12,
+        activeAction: (n, c) => `Maintain uninterrupted stake on ${n} (${c}) across 4+ consecutive weekly epochs; roll matured tranches rather than withdrawing mid-epoch.`,
+        cadence: 'Bi-weekly (10m)', setupTime: '15m', setupMinutes: 15, weeklyMinutes: 5, slippageBps: 12,
       };
     case 'CDP':
     case 'CDP Manager':
@@ -505,16 +562,10 @@ function getCategoryPlaybook(category: string): CategoryPlaybook {
     case 'Dual-Token Stablecoin':
       return {
         depositTitle: 'Mint native stablecoin via collateral vault',
-        depositAction: (name, chain, size) =>
-          `Lock ${size} in blue-chip collateral on ${name} (${chain}) to mint its native stablecoin at a safe 180%-220% collateral ratio.`,
+        depositAction: (n, c, sz) => `Lock ${sz} in blue-chip collateral on ${n} (${c}) to mint its native stablecoin at a safe 180%-220% collateral ratio.`,
         activeTitle: 'Deploy minted stablecoin into stability pool',
-        activeAction: (name, chain) =>
-          `Stake minted stablecoins in ${name}'s stability or LP pool on ${chain} and monitor collateral ratio weekly to prevent liquidation fees.`,
-        cadence: 'Weekly (10m)',
-        setupTime: '20m',
-        setupMinutes: 20,
-        weeklyMinutes: 10,
-        slippageBps: 15,
+        activeAction: (n, c) => `Stake minted stablecoins in ${n}'s stability or LP pool on ${c} and monitor collateral ratio weekly to prevent liquidation fees.`,
+        cadence: 'Weekly (10m)', setupTime: '20m', setupMinutes: 20, weeklyMinutes: 10, slippageBps: 15,
       };
     case 'Restaking':
     case 'Staking Pool':
@@ -522,66 +573,46 @@ function getCategoryPlaybook(category: string): CategoryPlaybook {
     case 'Decentralized BTC':
       return {
         depositTitle: 'Stake base asset and delegate to operator',
-        depositAction: (name, chain, size) =>
-          `Deposit ${size} of native gas or BTC collateral into ${name} on ${chain} and delegate to an active validator/operator with >99% uptime.`,
+        depositAction: (n, c, sz) => `Deposit ${sz} of native gas or BTC collateral into ${n} on ${c} and delegate to an active validator/operator with >99% uptime.`,
         activeTitle: 'Maintain uninterrupted staking lock',
-        activeAction: (name, chain) =>
-          `Keep ${name} stake active on ${chain} through full unbonding epochs (30-90 days) and claim or restake periodic staking rewards.`,
-        cadence: 'Monthly (10m)',
-        setupTime: '15-25m',
-        setupMinutes: 20,
-        weeklyMinutes: 3,
-        slippageBps: 5,
+        activeAction: (n, c) => `Keep ${n} stake active on ${c} through full unbonding epochs (30-90 days) and claim or restake periodic staking rewards.`,
+        cadence: 'Monthly (10m)', setupTime: '15-25m', setupMinutes: 20, weeklyMinutes: 3, slippageBps: 5,
       };
     case 'Prediction Market':
       return {
         depositTitle: 'Fund account and trade liquid markets',
-        depositAction: (name, chain, size) =>
-          `Deposit ${size} USDC on ${name} (${chain}) and place limit orders across 5+ high-liquidity markets to earn maker liquidity and volume credit.`,
+        depositAction: (n, c, sz) => `Deposit ${sz} USDC on ${n} (${c}) and place limit orders across 5+ high-liquidity markets to earn maker liquidity and volume credit.`,
         activeTitle: 'Maintain weekly settled market diversity',
-        activeAction: (name, chain) =>
-          `Trade across 3+ distinct categories weekly on ${name} (${chain}), holding selected positions through settlement to build real PnL and volume history.`,
-        cadence: 'Weekly (20m)',
-        setupTime: '15m',
-        setupMinutes: 15,
-        weeklyMinutes: 20,
-        slippageBps: 40,
+        activeAction: (n, c) => `Trade across 3+ distinct categories weekly on ${n} (${c}), holding selected positions through settlement to build real PnL and volume history.`,
+        cadence: 'Weekly (20m)', setupTime: '15m', setupMinutes: 15, weeklyMinutes: 20, slippageBps: 40,
       };
     case 'Chain':
     case 'Payments':
     case 'Cross Chain Bridge':
       return {
         depositTitle: 'Bridge funds and seed native activity',
-        depositAction: (name, chain, size) =>
-          `Bridge ${size} onto ${name} (${chain}) via the canonical route and run 3-5 native transfers or liquidity channel opens to register an active address.`,
+        depositAction: (n, c, sz) => `Bridge ${sz} onto ${n} (${c}) via the canonical route and run 3-5 native transfers or liquidity channel opens to register an active address.`,
         activeTitle: 'Sustain multi-week native transactions',
-        activeAction: (name, chain) =>
-          `Execute 2-4 distinct on-chain interactions per week on ${name} (${chain}) across different apps or channels for 6+ consecutive weeks.`,
-        cadence: 'Weekly (10m)',
-        setupTime: '15-25m',
-        setupMinutes: 20,
-        weeklyMinutes: 10,
-        slippageBps: 15,
+        activeAction: (n, c) => `Execute 2-4 distinct on-chain interactions per week on ${n} (${c}) across different apps or channels for 6+ consecutive weeks.`,
+        cadence: 'Weekly (10m)', setupTime: '15-25m', setupMinutes: 20, weeklyMinutes: 10, slippageBps: 15,
       };
-    case 'Insurance':
-    case 'Governance Incentives':
-    case 'Indexes':
-    case 'Crypto Card Issuer':
     default:
       return {
         depositTitle: 'Seed core protocol position',
-        depositAction: (name, chain, size) =>
-          `Deposit ${size} into ${name}'s primary pool or product on ${chain} to qualify for ongoing early-user points and fee rebates.`,
+        depositAction: (n, c, sz) => `Deposit ${sz} into ${n}'s primary pool or product on ${c} to qualify for ongoing early-user points and fee rebates.`,
         activeTitle: 'Sustain recurring on-chain usage',
-        activeAction: (name, chain) =>
-          `Log at least 2 active transactions per month on ${name} (${chain}) and claim or compound incentives to maintain active-user eligibility.`,
-        cadence: 'Bi-weekly (10m)',
-        setupTime: '15-20m',
-        setupMinutes: 18,
-        weeklyMinutes: 5,
-        slippageBps: 12,
+        activeAction: (n, c) => `Log at least 2 active transactions per month on ${n} (${c}) and claim or compound incentives to maintain active-user eligibility.`,
+        cadence: 'Bi-weekly (10m)', setupTime: '15-20m', setupMinutes: 18, weeklyMinutes: 5, slippageBps: 12,
       };
   }
+}
+
+function classifyCatalyst(p: SnapshotProtocol, ageDays: number | null, floorUsd: number): string {
+  if (p.tvl_usd < floorUsd && p.change_7d !== null && p.change_7d >= 10) return 'Breakout';
+  if (p.tvl_usd >= floorUsd && ageDays !== null && ageDays >= 180 && ageDays <= 730) return 'Prime TGE';
+  if (ageDays !== null && ageDays > 730) return 'Mature';
+  if (p.change_7d !== null && p.change_7d >= 3) return 'Inflow';
+  return p.tvl_usd >= floorUsd ? 'Established' : 'Early Gem';
 }
 
 export function generateFarmPlan(
@@ -602,16 +633,14 @@ export function generateFarmPlan(
     time: profile.bridgeTime,
     cadence: 'One-time',
   };
-
   const step2: FarmStepDetail = {
     step: 2,
     title: playbook.depositTitle,
     action: playbook.depositAction(p.name, primary, sizing.range),
-    cost: `${profile.gasPerTx} (0.05%-0.30% slippage/fee)`,
+    cost: `${profile.gasPerTx} (${playbook.slippageBps} bps slippage)`,
     time: '5-10 min',
     cadence: 'Initial setup',
   };
-
   const step3: FarmStepDetail = {
     step: 3,
     title: playbook.activeTitle,
@@ -620,20 +649,16 @@ export function generateFarmPlan(
     time: playbook.cadence,
     cadence: 'Recurring',
   };
-
-  const multiChainDetail = secondaryChain
-    ? `Mirror 20%-30% of your ${p.name} activity onto ${secondaryChain} (2nd deployment chain) to qualify for cross-chain multipliers across its ${p.chains.length} chains.`
-    : `Keep ${p.name} position active on ${primary} across at least 6 distinct weekly snapshot intervals rather than single-block farming to clear anti-sybil duration filters.`;
-
   const step4: FarmStepDetail = {
     step: 4,
     title: secondaryChain ? 'Add cross-chain footprint' : 'Build multi-week duration',
-    action: multiChainDetail,
+    action: secondaryChain
+      ? `Mirror 20%-30% of your ${p.name} activity onto ${secondaryChain} (2nd deployment chain) to qualify for cross-chain multipliers across its ${p.chains.length} chains.`
+      : `Keep ${p.name} position active on ${primary} across at least 6 distinct weekly snapshot intervals rather than single-block farming to clear anti-sybil duration filters.`,
     cost: secondaryChain ? `${profile.gasPerTx} + $1-$5 bridge fee` : '$0 extra capital',
     time: secondaryChain ? '10 min setup' : '6+ weeks hold',
     cadence: secondaryChain ? 'Once + monthly' : 'Continuous',
   };
-
   const momentumText =
     p.change_7d !== null && p.change_7d > 10
       ? `TVL rose +${p.change_7d.toFixed(1)}% in 7d — points dilution is accelerating, so enter early and monitor pool caps weekly.`
@@ -642,19 +667,17 @@ export function generateFarmPlan(
         : ageDays !== null && ageDays > 365
           ? `Protocol has operated ${ageDays}d without a recorded token — keep a persistent baseline balance to avoid missing a sudden retroactive TGE snapshot.`
           : `Track DefiLlama TVL and official governance announcements bi-weekly; unwind cleanly if TVL drops >35% in 7d or upon TGE snapshot confirmation.`;
-
   const step5: FarmStepDetail = {
     step: 5,
     title: 'Monitor snapshot risk & exit discipline',
     action: momentumText,
-    cost: '$0 monitoring (exit gas ' + profile.gasPerTx + ')',
+    cost: `$0 monitoring (exit gas ${profile.gasPerTx})`,
     time: '5 min / week',
     cadence: 'Weekly',
   };
 
   const plan = [step1, step2, step3, step4, step5];
   const steps = plan.map((s) => `${s.title}: ${s.action} [Cost: ${s.cost} | Time: ${s.time}]`);
-
   return {
     summary: {
       capital_range: sizing.range,
@@ -675,7 +698,7 @@ export function generateFarmPlan(
 export function buildRadar(snapshot: SnapshotDocument, cfg: ModelConfig = DEFAULT_CONFIG): { board: BoardRow[]; radar: RadarPayload } {
   const bySlug = new Map(snapshot.protocols.map((p) => [p.slug, p]));
   const watchlistSet = new Set(snapshot.watchlist);
-  const calibrated = calibrateCategoryMultiples(snapshot.protocols, cfg);
+  const { fit, byCategory, liveComps } = fitPowerLawAndCalibration(snapshot.protocols, cfg);
 
   const selected: { protocol: SnapshotProtocol; tier: 'watchlist' | 'early' }[] = [];
   for (const slug of snapshot.watchlist) {
@@ -700,28 +723,28 @@ export function buildRadar(snapshot: SnapshotDocument, cfg: ModelConfig = DEFAUL
 
   const scored = selected.map(({ protocol: p, tier }) => {
     const category = p.category ?? 'Other';
-    const catCal = calibrated.byCategory[category];
-    const peerMult = catCal ? catCal.shrunk_multiple : calibrated.globalMedian;
-    const peerP25 = catCal ? catCal.p25 : calibrated.globalP25;
-    const peerP75 = catCal ? catCal.p75 : calibrated.globalP75;
+    const catCal = byCategory[category];
+    const secRes = catCal ? catCal.shrunk_residual : fit.global_residual_median;
+    const p25Res = catCal ? catCal.p25_residual : fit.global_residual_p25;
+    const p75Res = catCal ? catCal.p75_residual : fit.global_residual_p75;
     const peerCount = catCal ? catCal.peer_count : 0;
 
+    const powerlawBase = 10 ** (fit.alpha + fit.beta * Math.log10(Math.max(p.tvl_usd, 1)));
     const ageDays = computeAgeDays(snapshot.as_of, p.listed_at);
     const usedAge = ageDays ?? medianAgeDays;
 
     const clampedGrowth = clamp(p.change_7d ?? 0, cfg.growth_floor, cfg.growth_cap);
     const growthMult = 1 + cfg.growth_weight * Math.tanh(clampedGrowth / cfg.growth_scale);
-
     const ageRatio = Math.log(1 + Math.min(usedAge, cfg.maturity_max_days)) / Math.log(1 + cfg.maturity_max_days);
     const maturityMult = cfg.maturity_floor + cfg.maturity_span * ageRatio;
-
     const extraChains = Math.min(Math.max(p.chains.length - 1, 0), cfg.chain_bonus_max_extra);
     const chainMult = 1 + cfg.chain_bonus_per_extra * extraChains;
 
     const factor = growthMult * maturityMult * chainMult;
-    const implied = Math.max(1, Math.round(p.tvl_usd * peerMult * factor));
-    const impliedBear = Math.max(1, Math.round(p.tvl_usd * peerP25 * factor));
-    const impliedBull = Math.max(1, Math.round(p.tvl_usd * peerP75 * factor));
+    const implied = Math.max(1, Math.round(powerlawBase * secRes * factor));
+    const impliedBear = Math.max(1, Math.round(powerlawBase * p25Res * factor));
+    const impliedBull = Math.max(1, Math.round(powerlawBase * p75Res * factor));
+    const effMult = p.tvl_usd > 0 ? roundTo(implied / p.tvl_usd, 3) : 0;
     const estYieldPer1k = p.tvl_usd > 0 ? roundTo((implied * cfg.airdrop_share * 1000) / p.tvl_usd, 2) : 0;
 
     const farm = generateFarmPlan(p, ageDays);
@@ -730,6 +753,7 @@ export function buildRadar(snapshot: SnapshotDocument, cfg: ModelConfig = DEFAUL
       slug: p.slug,
       name: p.name,
       tier,
+      catalyst: classifyCatalyst(p, ageDays, snapshot.floor_usd),
       category,
       chains: p.chains,
       tvl_usd: p.tvl_usd,
@@ -739,12 +763,14 @@ export function buildRadar(snapshot: SnapshotDocument, cfg: ModelConfig = DEFAUL
       implied_value_usd: implied,
       implied_bear_usd: impliedBear,
       implied_bull_usd: impliedBull,
+      effective_multiple: effMult,
       est_yield_per_1k_usd: estYieldPer1k,
       valuation: {
-        peer_multiple: roundTo(peerMult, 4),
+        powerlaw_base_usd: Math.round(powerlawBase),
+        sector_residual: roundTo(secRes, 4),
         peer_count: peerCount,
-        peer_p25: roundTo(peerP25, 4),
-        peer_p75: roundTo(peerP75, 4),
+        p25_residual: roundTo(p25Res, 4),
+        p75_residual: roundTo(p75Res, 4),
         growth_multiplier: roundTo(growthMult, 4),
         maturity_multiplier: roundTo(maturityMult, 4),
         chain_multiplier: roundTo(chainMult, 4),
@@ -757,7 +783,6 @@ export function buildRadar(snapshot: SnapshotDocument, cfg: ModelConfig = DEFAUL
   });
 
   scored.sort((a, b) => b.implied_value_usd - a.implied_value_usd || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
-
   const board: BoardRow[] = scored.map((row, idx) => ({ rank: idx + 1, ...row }));
 
   const radar: RadarPayload = {
@@ -765,7 +790,7 @@ export function buildRadar(snapshot: SnapshotDocument, cfg: ModelConfig = DEFAUL
     source: snapshot.source,
     floor_usd: snapshot.floor_usd,
     config: cfg,
-    global_median_multiple: calibrated.globalMedian,
+    fit,
     median_pretoken_age_days: medianAgeDays,
     counts: {
       total_protocols: snapshot.protocols.length,
@@ -773,12 +798,12 @@ export function buildRadar(snapshot: SnapshotDocument, cfg: ModelConfig = DEFAUL
       early: board.length - snapshot.watchlist.length,
       board_total: board.length,
       live_total: liveTotal,
-      live_with_mcap: calibrated.liveComps.length,
+      live_with_mcap: liveComps.length,
       excluded_wrapped_cex: excludedWrappedCex,
     },
-    categories: calibrated.byCategory,
+    categories: byCategory,
     rows: board,
-    live_comps: calibrated.liveComps,
+    live_comps: liveComps,
   };
 
   return { board, radar };
